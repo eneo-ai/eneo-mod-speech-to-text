@@ -1,5 +1,5 @@
 import { FileText } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactElement, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { AlertDialog } from "@astryxdesign/core/AlertDialog";
 import { Button } from "@astryxdesign/core/Button";
@@ -32,10 +32,11 @@ import { StateCard } from "@/components/flow/StateCard";
 import { LiveSheet } from "@/components/flow/LiveSheet";
 import { FocusedRecorder, RecordingBar, SignedOutControls } from "@/components/flow/Recorder";
 import { useDocumentTitle, useElapsed, useSaidLater, useSilence } from "@/components/flow/recording-hooks";
-import { openUploadField, UploadFields } from "@/components/flow/UploadFields";
+import { openUploadField } from "@/components/flow/upload-field-controls";
 import { UploadPanel } from "@/components/flow/UploadPanel";
 import type { useFlowSession } from "@/components/flow/useFlowSession";
 import { useSignedOut } from "@/components/AuthGate";
+import { LoadFailure } from "@/components/LoadFailure";
 import { OfflineBanner } from "@/components/OfflineBanner";
 import { resumableRecording, UnsentRecordings, type UnsentList } from "@/components/UnsentRecordings";
 import { speakerMappingReviewSteps, type FlowPublished, type RunContract } from "@/lib/api";
@@ -54,6 +55,7 @@ import {
 import { browserStorage } from "@/lib/browser-storage";
 import { useDock } from "@/lib/dock";
 import { createActionLabel, forwardedLine, howItWorks, makesText } from "@/lib/flow-output";
+import { lazyLoader, useLoaded } from "@/lib/lazy-component";
 import { lastNames, recentNames, rememberNames } from "@/lib/participants";
 import type { StoredRecording } from "@/lib/recording-store";
 import {
@@ -93,6 +95,20 @@ const SHORT = "(max-height: 640px)";
 const TOUCH = "(pointer: coarse) and (min-height: 640px)";
 // From a laptop's width the flow stands in a column beside the work (FlowFrame); below it, the flow comes first.
 const COLUMNS = "(min-width: 1024px)";
+
+// Upload fields are only a flow's that has a step for them: their code loads when such a flow is opened.
+const uploadFields = lazyLoader(() => import("@/components/flow/UploadFields").then((module) => module.UploadFields));
+type UploadFieldsProps = ComponentProps<typeof import("@/components/flow/UploadFields").UploadFields>;
+
+/**
+ * The flow's upload fields once their code has arrived. If it never does (a tab older than the deploy that replaced its
+ * files), a line says so and offers the person's reload, which gives back the details draft.
+ */
+function LoadedUploadFields(props: UploadFieldsProps) {
+  const { value: Fields, failed } = useLoaded(uploadFields);
+  if (Fields) return <Fields {...props} />;
+  return failed ? <LoadFailure keeps="Det du har skrivit finns kvar.">Fälten för filer kunde inte läsas in.</LoadFailure> : null;
+}
 
 /** The tab title follows the state; its own component, so the timer re-renders only this. */
 function TabTitle({ input, flowName }: { input: Session; flowName: string }) {
@@ -244,7 +260,7 @@ export function FlowInput({
     <DetailsForm
       uploads={
         fieldSteps.length > 0 ? (
-          <UploadFields
+          <LoadedUploadFields
             steps={fieldSteps}
             files={snapshot.stepFiles}
             problems={snapshot.stepProblems}

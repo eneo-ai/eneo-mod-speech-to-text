@@ -675,7 +675,7 @@ test("upload fields: each step has its own field with the author's name and word
 });
 
 test("upload fields: Ta bort takes one file, says so, and keeps the focus in the field", async () => {
-  const { uploadFieldControl } = await import("../components/flow/UploadFields");
+  const { uploadFieldControl } = await import("../components/flow/upload-field-controls");
   const { view, calls, choose } = await uploadFields();
   await choose("step-underlag", ["ett.pdf", "tva.pdf", "tre.pdf"]);
   const frame = () => view.act(async () => void (await new Promise((resolve) => requestAnimationFrame(resolve))));
@@ -702,7 +702,8 @@ test("upload fields: Ta bort takes one file, says so, and keeps the focus in the
 test("a refused start puts focus on the upload field that lacks a file, before any detail", async () => {
   const { createElement } = await import("react");
   const { DetailsForm, createDocument } = await import("../components/flow/DetailsForm");
-  const { UploadFields, uploadFieldControl } = await import("../components/flow/UploadFields");
+  const { UploadFields } = await import("../components/flow/UploadFields");
+  const { uploadFieldControl } = await import("../components/flow/upload-field-controls");
   const steps = [
     { step_id: "step-underlag", step_order: 1, input_format: "document", label: "Underlag", required: false },
     { step_id: "step-asi", step_order: 2, input_format: "document", label: "ASI" },
