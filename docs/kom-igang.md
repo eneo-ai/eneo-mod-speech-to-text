@@ -6,7 +6,7 @@ Du behöver administratörsrätt i Eneo och en server med Docker Compose (Dokplo
 
 - Eneo från `feature/flows-and-builder` eller en senare version. Den har sidan **Admin → Modules** och modulinloggningen (`/module-login`).
 - En roll med behörigheterna `admin`, `modules` och `api_keys`. Rollen Owner har dem.
-- Ett publicerat flöde med ett ljudsteg som tar emot en fil. Utan det är modulens flödeslista tom.
+- Ett publicerat flöde med ett ljudsteg som tar emot en fil. Utan det är modulens flödeslista tom. Flödet kan ha fler steg som tar emot filer, till exempel dokument: varje sådant steg blir ett eget uppladdningsfält i modulen, med stegets namn och beskrivning från flödesbyggaren ([Eneo-integration](eneo-integration.md#så-byggs-en-körning)).
 
 ## 2. Skapa servicenyckeln
 

@@ -32,6 +32,7 @@ import { StateCard } from "@/components/flow/StateCard";
 import { LiveSheet } from "@/components/flow/LiveSheet";
 import { FocusedRecorder, RecordingBar, SignedOutControls } from "@/components/flow/Recorder";
 import { useDocumentTitle, useElapsed, useSaidLater, useSilence } from "@/components/flow/recording-hooks";
+import { openUploadField, UploadFields } from "@/components/flow/UploadFields";
 import { UploadPanel } from "@/components/flow/UploadPanel";
 import type { useFlowSession } from "@/components/flow/useFlowSession";
 import { useSignedOut } from "@/components/AuthGate";
@@ -47,6 +48,7 @@ import {
   speakerLabelsGap,
   SPEAKERS_UNAVAILABLE,
   storageLine,
+  uploadFieldLabel,
   type SessionPhase,
 } from "@/lib/flow-session";
 import { browserStorage } from "@/lib/browser-storage";
@@ -60,8 +62,9 @@ import {
   pageTitle,
   recordingAnnouncement,
   recordingNotices,
+  uploadsSummary,
 } from "@/lib/recording-view";
-import { selectRuntimeInputStep } from "@/lib/upload";
+import { isAudioInput, selectRuntimeInputStep, uploadFieldSteps } from "@/lib/upload";
 import styles from "./FlowSetup.module.css";
 
 type Session = ReturnType<typeof useFlowSession>;
@@ -150,10 +153,12 @@ export function FlowInput({
   const phone = useMediaQuery(PHONE);
   const columns = useMediaQuery(COLUMNS);
   const short = useMediaQuery(SHORT);
-  // Unfolded by a required detail the send found missing, and kept so while it is filled in.
-  const openDetails = keepDetailsOpen(detailsOpen, snapshot.invalid);
+  // Unfolded by a required upload field or detail the send found missing, and kept so while it is filled in.
+  const openDetails = keepDetailsOpen(detailsOpen, [...snapshot.missingFiles, ...snapshot.invalid]);
   if (openDetails !== detailsOpen) setDetailsOpen(openDetails);
   const fields = contract.form_fields ?? [];
+  // The steps that take files, each a field of the form: all of them but an audio step, whose ways in the setup offers.
+  const fieldSteps = uploadFieldSteps(contract);
   // The flow's own count field, when the names filled it in: said under it, as under this module's field.
   const ownCountField = contract.transcription?.max_speakers?.form_field;
   // What the run makes, which the actions and the lines about it say: text, or a document.
@@ -237,6 +242,19 @@ export function FlowInput({
 
   const details = (
     <DetailsForm
+      uploads={
+        fieldSteps.length > 0 ? (
+          <UploadFields
+            steps={fieldSteps}
+            files={snapshot.stepFiles}
+            problems={snapshot.stepProblems}
+            missing={snapshot.missingFiles}
+            makesText={text}
+            onAdd={(stepId, files) => session.addFiles(stepId, files)}
+            onRemove={(stepId, file) => session.removeFile(stepId, file)}
+          />
+        ) : undefined
+      }
       fields={fields}
       details={snapshot.details}
       invalid={snapshot.invalid}
@@ -249,6 +267,17 @@ export function FlowInput({
       countField={ownCountField}
     />
   );
+
+  // The fold's one line while the page holds audio: the upload fields, then the details.
+  const detailsLine =
+    [
+      fieldSteps.length > 0
+        ? uploadsSummary(fieldSteps.map((step) => ({ stepId: step.step_id, label: uploadFieldLabel(step, fieldSteps) })), snapshot.stepFiles)
+        : null,
+      fields.length > 0 ? detailsSummary(fields, snapshot.details) : null,
+    ]
+      .filter(Boolean)
+      .join(" · ") || null;
 
   return (
     <>
@@ -276,7 +305,7 @@ export function FlowInput({
             // a phone or tablet. The blocked setup asks for nothing: its details would be filled in for no run. What was
             // typed before stays with the session.
             details={group === "setup" ? null : details}
-            summary={fields.length > 0 ? detailsSummary(fields, snapshot.details) : null}
+            summary={detailsLine}
             open={openDetails}
             onOpenChange={setDetailsOpen}
             // While recording the details scroll on their own; the side room keeps a focused field's outline inside the scroll box.
@@ -287,7 +316,8 @@ export function FlowInput({
         <VStack
           as="section"
           ref={workspace}
-          aria-label="Ljudet"
+          // A flow without audio asks for files in its upload fields: the region is named for what it holds.
+          aria-label={fieldSteps.length > 0 && !isAudioInput(selectRuntimeInputStep(contract)) ? "Filerna" : "Ljudet"}
           gap={group === "capture" ? 4 : 6}
           className={group === "capture" ? [styles.capturePane, styles.capture].join(" ") : group === "setup" ? styles.setup : undefined}
         >
@@ -511,27 +541,31 @@ function SetupWorkspace({
   const recordingMode = mode === "spela-in" || mode === "stromma";
   const fileInput = useRef<HTMLInputElement>(null);
   const step = selectRuntimeInputStep(contract);
-  const audio = step?.input_format?.toLowerCase() === "audio";
+  const audio = isAudioInput(step);
   // The flow runs without a file too: Skapa dokument sends the details alone, and choosing a file stays offered.
   const optionalFile = step?.required === false;
+  // A flow without audio gives its files in its upload fields, the form's first fields. With one such field, which
+  // requires a file and has none, the page's action opens its chooser, as it opens Ladda upp's for a flow with audio;
+  // with more, or once it has a file, the action sends, and a required field left empty says so.
+  const fieldSteps = uploadFieldSteps(contract);
+  const [onlyField] = fieldSteps;
+  const emptyField =
+    !audio && fieldSteps.length === 1 && onlyField.required !== false && !snapshot.stepFiles[onlyField.step_id]?.length ? onlyField : null;
+  const sends = mode === "ladda-upp" && (audio ? file || optionalFile : !emptyField);
   const storage = storageLine(persistent, input.evictable, captureLimits(contract, step).maxRecordingMs);
-  const ActionIcon = mode === "ladda-upp" && (file || optionalFile) ? FileText : mode ? MODE_TEXT[mode].icon : null;
+  const ActionIcon = sends ? FileText : mode ? MODE_TEXT[mode].icon : null;
   const reviewsSpeakers = speakerMappingReviewSteps(contract).length > 0;
   const text = makesText(contract.final_output);
   const create = createActionLabel(text);
   // The session refuses the setup's actions while the count is no count; its field takes the focus to put it right.
   const countInvalid = readSpeakerCount(snapshot.speakerCount) === "invalid";
-  const label =
-    !mode || (mode === "ladda-upp" && optionalFile)
-      ? create
-      : !audio && !file
-        ? "Välj fil"
-        : primaryActionLabel(mode, file != null, text);
+  const label = !mode || sends ? create : emptyField ? (emptyField.max_files === 1 ? "Välj fil" : "Välj filer") : primaryActionLabel(mode, false, text);
 
   function primary() {
     if (countInvalid) focusSpeakerCount();
     else if (recordingMode) void session.start();
-    else if (mode === "ladda-upp" && !file && !optionalFile) fileInput.current?.click();
+    else if (emptyField) openUploadField(emptyField.step_id);
+    else if (mode === "ladda-upp" && !sends) fileInput.current?.click();
     else void createDocument(session);
   }
 
@@ -603,13 +637,13 @@ function SetupWorkspace({
       )}
 
       {/* The microphone right under the way it records with: tested before the meeting starts, not after the rest. The
-          chosen file the same way: in view under Ladda upp, not under the details, out of sight of the action it sends. */}
+          chosen audio file the same way: in view under Ladda upp, not under the details, out of sight of the action it
+          sends. A flow without audio has its files in its upload fields, which open the details below. */}
       {recordingMode && <MicrophoneCheck active={phase === "setup"} tips={howItWorks(contract, modes)?.tips} />}
-      {mode === "ladda-upp" && (
+      {mode === "ladda-upp" && audio && (
         <UploadPanel
           step={step}
           file={file}
-          audio={audio}
           optional={optionalFile}
           inputRef={fileInput}
           onChoose={(chosen) => session.chooseFile(chosen)}

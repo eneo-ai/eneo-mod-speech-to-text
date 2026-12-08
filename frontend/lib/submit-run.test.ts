@@ -17,6 +17,7 @@ import { fakeWebLocks } from "./fake-web-locks";
 import { loginState } from "./login-state";
 import { createOnlineStatus, type OnlineTarget } from "./online-status";
 import { INCOMPLETE_ON_DEVICE, openRecordingStore, type NewRecording, type RecordingStore, type StoredRecording } from "./recording-store";
+import { uploadStepOf } from "./upload";
 import {
   retryFailedRun,
   INPUT_GONE,
@@ -1230,6 +1231,198 @@ test("the progress shown never goes past the file: the request's own bytes (the 
     [80, 100, 80],
     [100, 100, 100],
   ]);
+});
+
+/** A flow with a document step before its audio step: the recording is the audio step's, the documents an upload field's. */
+const withAttachments: RunContract = {
+  ...contract,
+  aggregate_max_files: 15,
+  steps_requiring_input: [
+    { step_id: "step-bilagor", step_order: 1, input_format: "document", label: "Bilagor", max_files: 5, max_file_size_bytes: 1_024 },
+    { step_id: "step-audio", step_order: 2, input_format: "audio", max_files: 10, max_file_size_bytes: 1_024 },
+  ],
+  transcription: {
+    live: { available: true, reason: null },
+    speaker_labels: { selectable: true, required: false, default: true },
+    single_recording: true,
+  },
+};
+
+/** The reported flow: two steps that each take documents, and no audio. */
+const twoDocumentSteps: RunContract = {
+  ...contract,
+  aggregate_max_files: 2000,
+  steps_requiring_input: [
+    { step_id: "step-underlag", step_order: 1, input_format: "document", label: "Underlag", required: false, max_files: 1000 },
+    { step_id: "step-asi", step_order: 2, input_format: "document", label: "ASI", required: false, max_files: 1000 },
+  ],
+};
+
+const document = (filename: string, fileId?: string) => ({ blob: new Blob([filename]), filename, fileId });
+
+test("each upload field's files go to its own step, after the audio, and the run names every step's files; what a recording says stays on the audio step", async () => {
+  const uploads: Array<[string, string]> = [];
+  const reported: Array<[string, number, string]> = [];
+  let body: Json | null = null;
+  const deps: SubmitDeps = {
+    upload: async (_flowId, stepId, _blob, filename) => {
+      uploads.push([stepId, filename]);
+      return { id: `id-${filename}` };
+    },
+    startRun: async (_flowId, runBody) => {
+      body = runBody;
+      return queuedRun;
+    },
+  };
+  await submitRun(
+    params({
+      contract: withAttachments,
+      files: [document("del-1.webm"), document("del-2.webm")],
+      streamed: true,
+      liveTranscriptId: "transcript-1",
+      singleRecording: true,
+      stepFiles: [
+        { stepId: "step-bilagor", files: [document("kallelse.pdf", "file-kept"), document("budget.pdf")] },
+        { stepId: "step-tomt", files: [] },
+      ],
+      onStepFileUploaded: (stepId, index, fileId) => void reported.push([stepId, index, fileId]),
+    }),
+    deps,
+  );
+  assert.deepEqual(uploads, [
+    ["step-audio", "del-1.webm"],
+    ["step-audio", "del-2.webm"],
+    ["step-bilagor", "budget.pdf"],
+  ]);
+  assert.deepEqual(reported, [["step-bilagor", 1, "id-budget.pdf"]], "a file an earlier send uploaded is not uploaded or reported again");
+  assert.deepEqual(body, {
+    expected_flow_version: 3,
+    step_inputs: {
+      "step-audio": { file_ids: ["id-del-1.webm", "id-del-2.webm"], streamed: true, live_transcript_id: "transcript-1", single_recording: true },
+      "step-bilagor": { file_ids: ["file-kept", "id-budget.pdf"] },
+    },
+  });
+});
+
+test("a flow without audio sends each field's files as that step's, and its key is every step's files", async () => {
+  const sent: Array<{ body: Json; key: string | undefined }> = [];
+  const deps: SubmitDeps = {
+    upload: async (_flowId, stepId, _blob, filename) => ({ id: `${stepId}:${filename}` }),
+    startRun: async (_flowId, body, key) => {
+      sent.push({ body, key });
+      return queuedRun;
+    },
+  };
+  const send = (asi: string) =>
+    submitRun(
+      params({
+        contract: twoDocumentSteps,
+        stepId: "step-underlag",
+        stepFiles: [
+          { stepId: "step-underlag", files: [document("utredning.pdf"), document("samtal.pdf")] },
+          { stepId: "step-asi", files: [document(asi)] },
+        ],
+      }),
+      deps,
+    );
+  await send("asi.pdf");
+  assert.deepEqual(sent[0].body, {
+    expected_flow_version: 3,
+    step_inputs: {
+      "step-underlag": { file_ids: ["step-underlag:utredning.pdf", "step-underlag:samtal.pdf"] },
+      "step-asi": { file_ids: ["step-asi:asi.pdf"] },
+    },
+  });
+  await send("asi.pdf");
+  await send("asi-ny.pdf");
+  assert.equal(sent[1].key, sent[0].key, "the same send of the same files is the same run");
+  assert.notEqual(sent[2].key, sent[0].key, "another file in the second field is another request");
+
+  // Only the form: a flow whose fields are all optional and empty names no step.
+  await submitRun(params({ contract: twoDocumentSteps, stepId: "step-underlag", stepFiles: [], inputPayload: { arende: "A-1" } }), deps);
+  assert.deepEqual(sent[3].body, { expected_flow_version: 3, input_payload_json: { arende: "A-1" } });
+});
+
+test("the progress counts every step's files as one send", async () => {
+  const shown: Array<[string, number | null, number | null, number | null]> = [];
+  const deps: SubmitDeps = {
+    upload: async (_flowId, _stepId, blob, _filename, options) => {
+      options?.onProgress?.({ loaded: blob.size, total: blob.size, percent: 100 });
+      return { id: "file" };
+    },
+    startRun: async () => queuedRun,
+  };
+  const sized = (filename: string, bytes: number, fileId?: string) => ({ blob: new Blob(["x".repeat(bytes)]), filename, fileId });
+  await submitRun(
+    params({
+      contract: withAttachments,
+      files: [sized("mote.webm", 100)],
+      stepFiles: [{ stepId: "step-bilagor", files: [sized("kallelse.pdf", 60), sized("redan.pdf", 500, "file-kept"), sized("budget.pdf", 40)] }],
+      onProgress: ({ filename, loaded, total, percent }) => void shown.push([filename, loaded, total, percent]),
+    }),
+    deps,
+  );
+  assert.deepEqual(shown, [
+    ["mote.webm", 0, 200, 0],
+    ["mote.webm", 100, 200, 50],
+    ["kallelse.pdf", 100, 200, 50],
+    ["kallelse.pdf", 160, 200, 80],
+    ["budget.pdf", 160, 200, 80],
+    ["budget.pdf", 200, 200, 100],
+  ]);
+});
+
+test("an upload field's file that is refused says which step it was for, and starts no run; the audio step's says none", async () => {
+  let runs = 0;
+  const refusing = (refused: string): SubmitDeps => ({
+    upload: async (_flowId, stepId) => {
+      if (stepId === refused) throw apiError(413, "file_too_large");
+      return { id: "file" };
+    },
+    startRun: async () => {
+      runs += 1;
+      return queuedRun;
+    },
+  });
+  const sending = () =>
+    params({
+      contract: withAttachments,
+      files: [document("mote.webm")],
+      stepFiles: [{ stepId: "step-bilagor", files: [document("kallelse.pdf")] }],
+    });
+  const fields = await submitRun(sending(), refusing("step-bilagor")).catch((error: unknown) => error);
+  assert.ok(fields instanceof ApiError && fields.code === "file_too_large");
+  assert.equal(uploadStepOf(fields), "step-bilagor", "its limits are that step's, not the audio step's");
+  const audio = await submitRun(sending(), refusing("step-audio")).catch((error: unknown) => error);
+  assert.ok(audio instanceof ApiError);
+  assert.equal(uploadStepOf(audio), null);
+  assert.equal(runs, 0);
+});
+
+test("a recording is sent with the upload fields' files, each to its own step, and leaves the device once Eneo has the run", async () => {
+  const store = await openRecordingStore({});
+  const recording = await stoppedRecording(store, [["a1"], ["b1"]]);
+  const uploads: string[] = [];
+  const bodies: Json[] = [];
+  const deps: SubmitDeps = {
+    upload: async (_flowId, stepId) => {
+      uploads.push(stepId);
+      return { id: `file-${uploads.length}` };
+    },
+    startRun: async (_flowId, body) => {
+      bodies.push(body);
+      return queuedRun;
+    },
+  };
+  const sending = params({ contract: withAttachments, stepFiles: [{ stepId: "step-bilagor", files: [document("kallelse.pdf")] }] });
+  assert.equal((await submitRecording(store, recording.id, sending, deps)).id, "run-1");
+  assert.deepEqual(uploads, ["step-audio", "step-audio", "step-bilagor"]);
+  assert.deepEqual(bodies[0].step_inputs, {
+    // The flow keeps a recording's parts together; the field's files are files and nothing more.
+    "step-audio": { file_ids: ["file-1", "file-2"], single_recording: true },
+    "step-bilagor": { file_ids: ["file-3"] },
+  });
+  assert.equal(await store.get(recording.id), null);
 });
 
 test("files the step cannot take stop the send before anything is uploaded", async () => {
@@ -2502,6 +2695,55 @@ test("Starta en ny körning is asked against the flow as published now, and a ch
     assert.match(review?.kind === "review" ? review.message : "", /Flödet har ändrats sedan körningen/, what);
     assert.equal(posts, 0, `${what}: nothing is sent`);
   }
+});
+
+test("a new run carries every step's files, with what a recording said only on the audio step, wherever that step stands", () => {
+  const failed: FlowRunPublic = { id: "run-1", flow_id: "flow-1", status: "failed", input_payload_json: { motesnamn: "KS" } };
+  const audio: FlowRunStep = {
+    id: "result-2",
+    step_id: "step-audio",
+    step_order: 2,
+    status: "completed",
+    runtime_input_file_ids: ["part-1", "part-2"],
+    runtime_input_single_recording: true,
+    runtime_input_streamed: true,
+    runtime_input_live_transcript_id: "transcript-1",
+  };
+  const attachments: FlowRunStep = {
+    id: "result-1",
+    step_id: "step-bilagor",
+    step_order: 1,
+    status: "completed",
+    runtime_input_file_ids: ["doc-1", "doc-2"],
+    // Never a field's to say, whatever a run's step carries.
+    runtime_input_single_recording: true,
+    runtime_input_streamed: true,
+  };
+  const summary: FlowRunStep = { id: "result-3", step_id: "step-summary", step_order: 3, status: "failed" };
+  const request = startAgainRequest(failed, [summary, audio, attachments], withAttachments);
+  assert.ok(request && "body" in request);
+  assert.deepEqual(request.body, {
+    expected_flow_version: 3,
+    step_inputs: {
+      "step-bilagor": { file_ids: ["doc-1", "doc-2"] },
+      "step-audio": { file_ids: ["part-1", "part-2"], single_recording: true, streamed: true, live_transcript_id: "transcript-1" },
+    },
+    input_payload_json: { motesnamn: "KS" },
+  });
+
+  const review = (steps: FlowRunStep[], now: RunContract) => {
+    const outcome = startAgainRequest(failed, steps, now);
+    return outcome !== null && "review" in outcome;
+  };
+  const [documents, sound] = withAttachments.steps_requiring_input!;
+  const now = (...steps: NonNullable<RunContract["steps_requiring_input"]>): RunContract => ({ ...withAttachments, steps_requiring_input: steps });
+  assert.equal(review([audio, attachments], withAttachments), false);
+  assert.equal(review([audio, attachments], now(sound)), true, "a step the run gave files to is gone: its files have nowhere to go");
+  assert.equal(review([audio, attachments], now({ ...documents, max_files: 1 }, sound)), true, "a step that now takes fewer files");
+  assert.equal(review([audio, attachments], { ...now(documents, sound), aggregate_max_files: 3 }), true, "more files than the run takes in all");
+  assert.equal(review([audio], withAttachments), true, "a step that requires files the run never gave");
+  assert.equal(review([audio], now({ ...documents, required: false }, sound)), false, "an optional step the run left empty stays empty");
+  assert.equal(review([attachments], now(documents, { ...sound, required: false })), false, "only the documents, where the audio is optional");
 });
 
 test("Starta en ny körning whose audio Eneo no longer keeps goes back to a new recording or file, not the same button", async () => {

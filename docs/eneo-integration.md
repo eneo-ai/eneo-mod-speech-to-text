@@ -5,23 +5,28 @@
 Appen bygger körningen från Eneos publicerade flödeskontrakt:
 
 1. `GET /api/v1/flows/{flowId}/run-contract/` hämtas innan användaren kör flödet.
-2. Ljudsteget väljs från `steps_requiring_input`.
-3. Filstorlek och MIME-typ valideras mot stegets `max_file_size_bytes` och `accepted_mimetypes`.
-4. Ljud laddas upp till steg-scopade runtime-endpointen: `POST /api/v1/flows/{flowId}/steps/{stepId}/runtime-files/`.
-5. Körningen startas först efter lyckad upload och skickar filen så här:
+2. Varje post i `steps_requiring_input` som tar emot filer får sin plats på sidan (`frontend/lib/upload.ts`). Ljudsteget är steget vars `input_format` är `audio`, var det än står i flödet: det får inspelningen, live-texten och den uppladdade ljudfilen. Varje annat filsteg blir ett uppladdningsfält i formuläret, i `step_order`, med flödesförfattarens `label` som namn och `description` som hjälptext. Ett flöde utan ljudsteg har bara uppladdningsfält, ett för varje filsteg.
+3. Varje fil kontrolleras mot sitt eget stegs `max_file_size_bytes` och `accepted_mimetypes`, antalet filer i ett fält mot stegets `max_files` och körningens alla filer mot kontraktets `aggregate_max_files` (`frontend/lib/flow-session.ts`). Ett steg kräver en fil om kontraktet inte säger `required: false`. Ett obligatoriskt fält utan fil sägs i formuläret innan något laddas upp.
+4. Varje fil laddas upp till sitt eget steg, ljudet först och sedan fälten i flödets ordning: `POST /api/v1/flows/{flowId}/steps/{stepId}/runtime-files/`.
+5. Körningen startas först när alla filer är uppladdade, med en post för varje steg som fick filer:
 
 ```json
 {
   "expected_flow_version": 3,
   "step_inputs": {
-    "step-id": {
-      "file_ids": ["uploaded-file-id"]
+    "audio-step-id": {
+      "file_ids": ["uploaded-audio-id"]
+    },
+    "document-step-id": {
+      "file_ids": ["uploaded-file-id-1", "uploaded-file-id-2"]
     }
   }
 }
 ```
 
-Uppladdning och start går genom `frontend/lib/submit-run.ts`, som provar om vid tillfälliga fel och startar körningen med samma idempotensnyckel vid varje försök: [Inspelaren](recording.md#uppladdning-och-nya-försök). En inspelning har en egen nyckel. För ett formulär eller en vald fil räknas nyckeln fram ur begäran och en identitet för sändningen (`frontend/lib/flow-session.ts`). Identiteten sparas i flikens utkast, med formulärets uppgifter och talarval, innan något skickas, och byts när Eneo har bekräftat körningen. Ett nytt tryck efter ett fel eller ett uteblivet svar ger samma körning så länge identiteten finns kvar och begäran är densamma: samma uppgifter, samma filer och samma publicerade version av flödet. Ett formulär utan fil gör det också efter en omladdning av fliken, eftersom identiteten och uppgifterna finns kvar i utkastet. En vald fil måste väljas igen efter en omladdning och får då ett nytt fil-id, som ingår i begäran, så då blir det en ny körning. En ny sändning av samma formulär ger en ny körning.
+Det som bara en inspelning säger om sina filer (`streamed`, `live_transcript_id` och `single_recording`) står i ljudstegets post och aldrig i ett uppladdningsfälts. "Starta en ny körning" skickar varje stegs filer från den tidigare körningen igen. Tar något steg inte längre emot dem, eller kräver ett steg filer som körningen aldrig fick, ber sidan om en ny inspelning eller nya filer i stället (`startAgainRequest` i `frontend/lib/submit-run.ts`).
+
+Uppladdning och start går genom `frontend/lib/submit-run.ts`, som provar om vid tillfälliga fel och startar körningen med samma idempotensnyckel vid varje försök: [Inspelaren](recording.md#uppladdning-och-nya-försök). En inspelning har en egen nyckel. För ett formulär eller en vald fil räknas nyckeln fram ur begäran och en identitet för sändningen (`frontend/lib/flow-session.ts`). Identiteten sparas i flikens utkast, med formulärets uppgifter och talarval, innan något skickas, och byts när Eneo har bekräftat körningen. Ett nytt tryck efter ett fel eller ett uteblivet svar ger samma körning så länge identiteten finns kvar och begäran är densamma: samma uppgifter, samma filer och samma publicerade version av flödet. Ett formulär utan fil gör det också efter en omladdning av fliken, eftersom identiteten och uppgifterna finns kvar i utkastet. Valda filer, ljudfilen och uppladdningsfältens, finns bara i fliken: de måste väljas igen efter en omladdning och får då nya fil-id, som ingår i begäran, så då blir det en ny körning. En ny sändning av samma formulär ger en ny körning.
 
 Formulärets värden skickas som `input_payload_json`. Ett formulärfält kan i Eneos flödesbyggare få rollen `run_label` (ett textfält, "Namnge körningen efter fältet") eller `run_date` (ett datumfält). Eneo sätter då körningens `run_label` och `run_date` från fälten när körningen skapas, och dokumenten den skapar heter efter dem: `Styrelsemöte 2026-09-22.docx` i stället för flödets namn och startdagen. Listan över tidigare körningar (`GET …/runs/?mine=true`) har båda, och appen visar körningen med namn och datum utan att läsa varje körnings detaljer. Appen skickar själv ingen `run_label`.
 

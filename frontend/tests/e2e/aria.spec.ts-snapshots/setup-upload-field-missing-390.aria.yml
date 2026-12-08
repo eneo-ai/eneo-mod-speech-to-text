@@ -1,0 +1,35 @@
+- main:
+  - heading "Möte med bilagor till protokoll" [level=1]
+  - region "Ljudet":
+    - status
+    - status
+    - button "Så fungerar det 2 steg"
+    - heading "Hur vill du lägga till ljudet?" [level=2]
+    - text: Hur vill du lägga till ljudet?
+    - radiogroup "Hur vill du lägga till ljudet?":
+      - radio "Spela in"
+      - text: Spela in Spela in nu och transkribera efteråt. Ljudet stannar på enheten tills du skickar det.
+      - radio "Ladda upp" [checked]
+      - text: Ladda upp Välj en ljudfil från din enhet.
+    - status: "Vald fil: kommunstyrelsen-mote.wav"
+    - text: kommunstyrelsen-mote.wav 15,7 kB · 1 s
+    - button "Byt fil":
+      - text: ""
+      - status
+    - text: Bilagor Dagordning och handlingar till mötet. Tar emot Word, PDF och text, högst 50 MB per fil, högst 5 filer.
+    - button "Bilagor"
+    - text: Välj filer Obligatoriskt Lägg till minst en fil för att skapa dokumentet.
+    - status
+    - text: Deltagare Valfritt Skriv ett namn och välj Lägg till. Skilj flera namn med komma.
+    - group "Deltagare Valfritt":
+      - text: Lägg till namn
+      - textbox "Deltagare Valfritt Lägg till namn":
+        - /placeholder: Lägg till namn
+      - button "Lägg till" [disabled]:
+        - text: ""
+        - status
+    - status
+  - button "Skapa dokument":
+    - text: ""
+    - status
+  - status

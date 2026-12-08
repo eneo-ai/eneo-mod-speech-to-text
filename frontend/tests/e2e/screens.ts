@@ -331,8 +331,25 @@ export function wav(seconds = 1): Buffer {
 
 export async function chooseFile(page: Page, name = "kommunstyrelsen-mote.wav") {
   await chooseMode(page, "Ladda upp");
-  await page.locator('input[type="file"]').setInputFiles({ name, mimeType: "audio/wav", buffer: wav() });
+  // The audio step's own chooser: a flow's other file steps have an upload field each, with a chooser of its own.
+  await page.locator('input[type="file"]:not([data-upload-field])').setInputFiles({ name, mimeType: "audio/wav", buffer: wav() });
   await expect(page.getByRole("button", { name: "Byt fil" })).toBeVisible();
+}
+
+/** The setup of the flow without audio, whose two steps each take documents (flow6): an upload field for each. */
+export async function uploadFields(page: Page) {
+  await page.goto(`/flows/${ids.flows.flow6}`);
+  // The field's own button is the design system's: a drop zone with a mouse, a button named for its action with a finger.
+  await expect(page.getByRole("region", { name: "Filerna" }).getByText("Alla typer av utredningsunderlag förutom ASI.", { exact: false })).toBeVisible();
+  await expect(page.locator(`input[data-upload-field="${ids.steps.asi}"]`)).toBeAttached();
+}
+
+/** Documents chosen in the upload field of a step (ids.steps), added to what the field holds. */
+export async function chooseDocuments(page: Page, step: keyof typeof ids.steps, names: string[]) {
+  await page
+    .locator(`input[data-upload-field="${ids.steps[step]}"]`)
+    .setInputFiles(names.map((name) => ({ name, mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n%%EOF\n") })));
+  await expect(page.getByRole("button", { name: `Ta bort ${names.at(-1)}` })).toBeVisible();
 }
 
 /** The view while the file goes to Eneo, held there by the stub's slow answer to a "langsam" file. */
@@ -889,6 +906,30 @@ export const STATES: State[] = [
       await page.getByRole("button", { name: "Skapa dokument" }).click();
       // The sentence is also in a live region of the design system, outside the page's main region.
       await expect(page.getByRole("main").getByText("Fyll i det här för att skapa dokumentet.")).toBeVisible();
+    },
+  },
+  {
+    // A flow without audio whose two steps each take documents: a field for each, under the author's name and help text.
+    name: "setup-upload-fields",
+    go: (page) => uploadFields(page),
+  },
+  {
+    name: "setup-upload-fields-chosen",
+    go: async (page) => {
+      await uploadFields(page);
+      await chooseDocuments(page, "underlag", ["utredning-2026-09-24.pdf", "samtal-med-skolan.pdf"]);
+      await chooseDocuments(page, "asi", ["asi-intervju.pdf"]);
+    },
+  },
+  {
+    // A document step before the audio step, which requires files: found empty when the document is asked for.
+    name: "setup-upload-field-missing",
+    go: async (page) => {
+      await setup(page, ids.flows.flow7);
+      await chooseFile(page);
+      await page.getByRole("button", { name: "Skapa dokument" }).click();
+      // The sentence is also in a live region of the design system, outside the page's main region.
+      await expect(page.getByRole("main").getByText("Lägg till minst en fil för att skapa dokumentet.")).toBeVisible();
     },
   },
   {

@@ -111,13 +111,25 @@ export function fileText(file: ResultFileView, steps: readonly FlowRunStep[]): s
 }
 
 /**
- * The files the run was given, as Eneo keeps them whatever became of the run: those its first input step took, in
- * order, and that step. Null for a run given none. Whether they are audio is the step's to say (its graph node).
+ * The files the run was given, as Eneo keeps them whatever became of the run: for each step that took any, in the
+ * flow's order, that step and its files in order. Empty for a run given none. Whether a step's files are audio is the
+ * step's to say (its graph node): a flow can take documents at one step and its recording at another.
  */
-export function runInputFiles(steps: readonly FlowRunStep[]): { step: FlowRunStep; fileIds: string[] } | null {
-  const step = [...steps]
+export function runInputFiles(steps: readonly FlowRunStep[]): { step: FlowRunStep; fileIds: string[] }[] {
+  return [...steps]
     .sort((a, b) => (a.step_order ?? 0) - (b.step_order ?? 0))
-    .find((s) => Array.isArray(s.runtime_input_file_ids) && s.runtime_input_file_ids.length > 0);
-  const fileIds = (step?.runtime_input_file_ids as unknown[] | undefined)?.filter((id): id is string => typeof id === "string");
-  return step && fileIds?.length ? { step, fileIds } : null;
+    .flatMap((step) => {
+      const ids = Array.isArray(step.runtime_input_file_ids) ? (step.runtime_input_file_ids as unknown[]) : [];
+      const fileIds = ids.filter((id): id is string => typeof id === "string");
+      return fileIds.length > 0 ? [{ step, fileIds }] : [];
+    });
+}
+
+/**
+ * The files a run's recording is: those given to the step that transcribes (`transcribes`, by step order, from the run's
+ * own graph), wherever it stands. A flow's documents may be given to a step before it, and a document is no recording.
+ */
+export function runRecordingFiles(steps: readonly FlowRunStep[], transcribes: readonly { order: number; transcribes: boolean }[]): string[] {
+  const given = runInputFiles(steps).find(({ step }) => transcribes.some((view) => view.order === step.step_order && view.transcribes));
+  return given?.fileIds ?? [];
 }
