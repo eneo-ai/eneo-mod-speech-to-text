@@ -32,7 +32,9 @@
     "table": "1fef2b78-5d86-42cb-8979-64050a1c9ec8",
     "fileText": "41e9474a-0608-4f09-b1bd-97803a1b327a",
     "timed": "1a5a2136-8e18-4680-992a-55071e1d1ba3",
-    "long": "8d9349c2-7530-4a26-94d8-7a1e25344ba6"
+    "long": "8d9349c2-7530-4a26-94d8-7a1e25344ba6",
+    "fieldUnreadable": "9505c211-dab6-4a8f-9bcd-588dc3ef3e55",
+    "fieldStopped": "ecf2668c-5cf2-41cc-8d17-c2d0f71a1a98"
   },
   "files": {
     "audioA": "3348dbc3-c2bd-4ae2-987d-82cc3666d819",
@@ -40,7 +42,10 @@
     "pdf": "9ffa0ee9-2436-422a-8f0f-e6e09f972daf",
     "docx": "126f349f-46fc-461a-8876-bf8e8603767e",
     "audioLarge": "f9b60e4d-9fcb-4622-89fe-4c32a045ff69",
-    "text": "1b6a8e14-d090-4ca8-a6ab-9e264599b252"
+    "text": "1b6a8e14-d090-4ca8-a6ab-9e264599b252",
+    "docA": "1ff5d0b7-75a7-486e-8352-0b31fe0b1967",
+    "docB": "a7a3edd0-5827-4510-a87a-ab161b8fcd27",
+    "docC": "5bf5b57e-53d3-421d-9e2e-546254ca8c96"
   },
   "checkpoints": {
     "review": "84994bbd-9b12-4bbf-98ac-e1ccd4979b37",
@@ -48,6 +53,7 @@
   },
   "results": {
     "transcribe": "48e020d1-5059-4835-9807-961edf83c286",
-    "report": "80abad84-6ff7-4e73-b6f3-5b96a3f4459e"
+    "report": "80abad84-6ff7-4e73-b6f3-5b96a3f4459e",
+    "bilagor": "63d573e7-89a9-4472-bc44-bd222c19a646"
   }
 }

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { FlowRunError, ResultFile } from "./api";
-import { deliveryUnderWay, deliveryView, runErrorView, runOutput, runResultView } from "./run-result";
+import type { FlowRunError, FlowRunStep, ResultFile, RunContract } from "./api";
+import { deliveryUnderWay, deliveryView, failedStepFiles, failureInputWords, runErrorView, runOutput, runResultView } from "./run-result";
 
 const transcriptFile = (availability: string): ResultFile => ({
   file_id: "file-1",
@@ -272,4 +272,98 @@ test("a finished run says what it made in its own result; one without a result i
   assert.equal(runOutput(failed(3), contract("outbound_http")), null, "sent on: neither text nor a document");
   assert.equal(runOutput(failed(3), contract()), null, "no delivery stated");
   assert.equal(runOutput(failed(2), contract("payload")), null, "today's contract says nothing of an older version");
+});
+
+/** A flow with a document step before its audio step, and a second document step after it. */
+const withFields: RunContract = {
+  flow_id: "flow-1",
+  published_flow_version: 3,
+  steps_requiring_input: [
+    { step_id: "step-underlag", step_order: 1, input_format: "document", label: "Underlag", max_files: 20 },
+    { step_id: "step-audio", step_order: 2, input_format: "audio" },
+    { step_id: "step-journal", step_order: 3, input_format: "document", label: "Journalanteckningar", required: false, max_files: 20 },
+  ],
+};
+const documentsOnly: RunContract = { ...withFields, steps_requiring_input: withFields.steps_requiring_input!.filter((step) => step.input_format !== "audio") };
+const audioOnly: RunContract = { ...withFields, steps_requiring_input: withFields.steps_requiring_input!.filter((step) => step.input_format === "audio") };
+const given = (step_id: string, files: number): FlowRunStep =>
+  ({ id: `result-${step_id}`, step_id, status: "failed", runtime_input_file_ids: Array.from({ length: files }, (_, n) => `file-${n}`) }) as FlowRunStep;
+
+test("what a failed step was given is read from the run's own steps, and its upload field's name from the run's contract", () => {
+  const steps = [given("step-underlag", 3), given("step-audio", 1), given("step-journal", 0)];
+  assert.deepEqual(failedStepFiles(runError({ step_id: "step-underlag" }), withFields, steps), { given: 3, field: "Underlag" });
+  assert.deepEqual(failedStepFiles(runError({ step_id: "step-journal" }), withFields, steps), { given: 0, field: "Journalanteckningar" }, "a field the run left empty");
+  assert.deepEqual(failedStepFiles(runError({ step_id: "step-audio" }), withFields, steps), { given: 1, field: null }, "the audio step is no upload field");
+  assert.deepEqual(failedStepFiles(runError({ step_id: "step-underlag" }), null, steps), { given: 3, field: null }, "a contract that is not the run's names no field");
+  assert.equal(failedStepFiles(runError({ step_id: "step-summary" }), withFields, steps), null, "a step the run's steps do not list");
+  assert.equal(failedStepFiles(runError({ step_id: "step-underlag" }), withFields, []), null, "steps that could not be read say nothing: not that the field was empty");
+  assert.equal(failedStepFiles(runError({ step_id: null }), withFields, steps), null);
+});
+
+test("no readable text in an upload field names the field and never the audio, and says what is true of the files it was given", () => {
+  const view = (files: number) => runErrorView(runError({ code: "typed_io_empty_extraction", step_id: "step-journal", step_order: 3 }), {}, null, { field: "Journalanteckningar", given: files });
+  assert.match(view(1).summary, /^Ingen text kunde läsas ur filen i fältet Journalanteckningar\. Filen behöver innehålla läsbar text\./);
+  assert.match(
+    view(4).summary,
+    /^Ingen text kunde läsas ur minst en av filerna i fältet Journalanteckningar\. Varje fil behöver innehålla läsbar text\. Eneo säger inte vilken fil det gäller\./,
+    "Eneo names the step, not the file",
+  );
+  // The same code is what a step that reads each file on its own gives for a field left empty: no file was unreadable.
+  assert.match(view(0).summary, /^Fältet Journalanteckningar lämnades tomt, och steget behöver minst en fil\. Lägg till en fil med läsbar text\./);
+  for (const files of [0, 1, 4]) {
+    assert.equal(view(files).inputMustChange, true, "the way on is back to the form");
+    assert.doesNotMatch(view(files).summary, /ljud|inspelning/i);
+  }
+  assert.match(runErrorView(runError({ code: "typed_io_empty_extraction" })).summary, /^Ingen text kunde läsas ur filen\. Filen behöver innehålla läsbar text\./, "no field: as before");
+  assert.match(
+    runErrorView(runError({ code: "typed_io_empty_extraction", step_id: "step-audio" }), {}, null, { field: null, given: 1 }).summary,
+    /^Ingen text kunde läsas ur filen\. Filen behöver innehålla läsbar text\./,
+    "the audio step: as before",
+  );
+});
+
+test("too much for an upload field's step asks for fewer or smaller files, and does not say splitting helps", () => {
+  const field = { field: "Underlag", given: 25 };
+  for (const code of ["typed_io_input_too_large", "typed_io_input_exceeds_model_window"]) {
+    const { summary, inputMustChange } = runErrorView(runError({ code, step_id: "step-underlag" }), {}, null, field);
+    assert.match(summary, /^Filerna i fältet Underlag är fler eller större än steget klarar\. Välj färre eller mindre filer\./, code);
+    assert.doesNotMatch(summary, /Dela upp|kortare delar|inspelning/i, code);
+    assert.equal(inputMustChange, true);
+  }
+  assert.match(runErrorView(runError({ code: "typed_io_input_too_large" })).summary, /Dela upp inspelningen eller filen i kortare delar\./, "the audio step's words stay");
+  assert.match(
+    runErrorView(runError({ code: "flow_provider_unavailable", step_id: "step-underlag" }), {}, null, field).summary,
+    /^Tjänsten svarade inte eller var överbelastad\./,
+    "a failure that is not about the files is said as for any step",
+  );
+});
+
+test("a step that read its files one at a time says how far it got, when Eneo's count is of its files, and that it starts over", () => {
+  const stopped = (details: Record<string, unknown>, code = "flow_step_timeout", given: number | null = 5) =>
+    runErrorView(runError({ code, retryable: true, details }), {}, null, given === null ? null : { field: "Underlag", given }).summary;
+  assert.equal(
+    stopped({ completed_items: 3, total_items: 5 }),
+    "Körningen tog för lång tid eller slutade svara och avbröts. Steget hann läsa 3 av 5 filer, och börjar om från den första när det körs igen. Det går bra att försöka igen om en stund.",
+  );
+  assert.match(stopped({ completed_items: 0, total_items: 5 }), /Steget hann inte läsa någon av de 5 filerna, och börjar om/);
+  assert.match(stopped({ completed_items: 0, total_items: 1 }, "flow_step_timeout", 1), /Steget hann inte läsa filen, och börjar om/);
+  assert.match(stopped({ completed_items: 2, total_items: 5 }, "flow_provider_unavailable"), /Steget hann läsa 2 av 5 filer/, "whatever stopped the step");
+  for (const details of [{}, { completed_items: 3 }, { completed_items: "3", total_items: 5 }, { completed_items: 5, total_items: 5 }, { completed_items: -1, total_items: 5 }, { completed_items: 1.5, total_items: 5 }, { completed_items: 0, total_items: 0 }]) {
+    assert.doesNotMatch(stopped(details), /Steget hann/, `no count from ${JSON.stringify(details)}`);
+  }
+  // Eneo counts the items of a list and the parts of a long text the same way: only a count of the step's files is one.
+  assert.doesNotMatch(stopped({ completed_items: 3, total_items: 12 }), /Steget hann/, "a count that is not of the five files given");
+  assert.doesNotMatch(stopped({ completed_items: 3, total_items: 5 }, "flow_step_timeout", null), /Steget hann/, "a step whose files are not known");
+  assert.doesNotMatch(stopped({ completed_items: 0, total_items: 5 }, "typed_io_empty_extraction"), /Steget hann/, "nothing was read where the input itself has to change");
+});
+
+test("the ways on name what the run was given: audio, files, or both, and the button what has to change", () => {
+  const field = { field: "Underlag", given: 2 };
+  assert.deepEqual(failureInputWords(audioOnly, null), { choose: "Välj nytt ljud", same: "samma ljud" }, "a flow with one audio step reads as before");
+  assert.deepEqual(failureInputWords(null, null), { choose: "Välj nytt ljud", same: "samma ljud" }, "no contract of the run's version: as before");
+  assert.deepEqual(failureInputWords({ ...withFields, steps_requiring_input: [] }, null), { choose: "Välj nytt ljud", same: "samma ljud" }, "a flow that takes no file: as before");
+  assert.deepEqual(failureInputWords(withFields, null), { choose: "Välj nytt ljud", same: "samma ljud och filer" });
+  assert.deepEqual(failureInputWords(withFields, { field: null, given: 1 }), { choose: "Välj nytt ljud", same: "samma ljud och filer" }, "the audio step failed");
+  assert.deepEqual(failureInputWords(withFields, field), { choose: "Välj nya filer", same: "samma ljud och filer" }, "the failed field's files are what has to change");
+  assert.deepEqual(failureInputWords(documentsOnly, null), { choose: "Välj nya filer", same: "samma filer" }, "a flow without audio has no audio to choose");
 });

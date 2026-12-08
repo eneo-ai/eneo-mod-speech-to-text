@@ -21,7 +21,7 @@
     - button "Byt fil":
       - text: ""
       - status
-    - text: Bilagor Dagordning och handlingar till mötet. Tar emot Word, PDF och text, högst 50 MB per fil, högst 5 filer.
+    - text: Bilagor Dagordning och handlingar till mötet. Tar emot Word, PDF och text, högst 50 MB per fil, högst 3 filer.
     - button "Bilagor"
     - text: Dra filer hit eller klicka för att välja. Obligatoriskt Lägg till minst en fil för att skapa dokumentet.
     - status

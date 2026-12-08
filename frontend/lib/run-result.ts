@@ -1,8 +1,11 @@
 import type { FlowGraph, FlowRunError, FlowRunResult, FlowRunStep, LiveFallbackReason, ResultDelivery, RunContract, RunContractStepInput } from "./api";
 import { REVIEW_EXPIRED, REVIEW_REJECTED } from "./errors";
 import { makesText } from "./flow-output";
+import { uploadFieldLabel } from "./flow-session";
 import { formatDuration, formatTimeOfDay } from "./format";
+import { runInputFiles } from "./run-files";
 import { ofContractVersion } from "./run-progress";
+import { isAudioInput, selectRuntimeInputStep, uploadFieldSteps } from "./upload";
 
 interface RunResultView {
   /** Markdown att visa, eller null när resultatet inte är text. */
@@ -182,6 +185,82 @@ const RETRY_ADVICE = "Det går bra att försöka igen om en stund.";
 const CHECK_FIRST_ADVICE =
   "Titta efter vad som hann bli klart innan du försöker igen, eller kontakta den som ansvarar för Eneo i din verksamhet och uppge körnings-ID:t.";
 
+/**
+ * The files the step a run failed at was given: how many, and the name of the upload field they were chosen in (null
+ * for the audio step, and for a contract that is not the run's).
+ */
+export interface FailedStepFiles {
+  given: number;
+  field: string | null;
+}
+
+/**
+ * What the step a run failed at was given, read from the run's own steps (Eneo lists every step of a run, also one that
+ * never ran, with the files it was started with) and the run's version of the contract. Null when the error names no
+ * step, or the run's steps do not list it: nothing is then said of its files.
+ */
+export function failedStepFiles(
+  error: Pick<FlowRunError, "step_id"> | null | undefined,
+  contract: RunContract | null,
+  steps: readonly FlowRunStep[],
+): FailedStepFiles | null {
+  const stepId = error?.step_id;
+  if (!stepId || !steps.some((step) => step.step_id === stepId)) return null;
+  const given = runInputFiles(steps).find(({ step }) => step.step_id === stepId)?.fileIds.length ?? 0;
+  const fields = uploadFieldSteps(contract);
+  const field = fields.find((step) => step.step_id === stepId);
+  return { given, field: field ? uploadFieldLabel(field, fields) : null };
+}
+
+/**
+ * What a failed run's ways on call the run's input: the button back to the form, and what a new run uses again. The
+ * button names what has to change (the failed field's files, else the audio); a flow without audio has only files.
+ */
+export function failureInputWords(contract: RunContract | null, failed: FailedStepFiles | null): { choose: string; same: string } {
+  // A run whose contract is not known, and a flow that takes no file at all, read as they always have.
+  const primary = contract ? selectRuntimeInputStep(contract) : null;
+  const audio = !primary || isAudioInput(primary);
+  const files = uploadFieldSteps(contract).length > 0;
+  return {
+    choose: failed?.field != null || !audio ? "Välj nya filer" : "Välj nytt ljud",
+    same: !audio ? "samma filer" : files ? "samma ljud och filer" : "samma ljud",
+  };
+}
+
+/** What a field's step could not use, in the field's name: Eneo names the step, never the file. */
+function fieldExplanation(code: string, field: { label: string; given: number }): { what: string; hint: string } | null {
+  if (code === "typed_io_empty_extraction") {
+    // The same code is what a step that reads each file on its own gives when its field was left empty.
+    if (field.given === 0) return { what: `Fältet ${field.label} lämnades tomt, och steget behöver minst en fil.`, hint: "Lägg till en fil med läsbar text." };
+    return field.given === 1
+      ? { what: `Ingen text kunde läsas ur filen i fältet ${field.label}.`, hint: "Filen behöver innehålla läsbar text." }
+      : {
+          what: `Ingen text kunde läsas ur minst en av filerna i fältet ${field.label}.`,
+          hint: "Varje fil behöver innehålla läsbar text. Eneo säger inte vilken fil det gäller.",
+        };
+  }
+  // More files than the step reads, or more text than it takes: fewer or smaller files, never "shorter parts".
+  if (code === "typed_io_input_too_large" || code === "typed_io_input_exceeds_model_window") {
+    return { what: `Filerna i fältet ${field.label} är fler eller större än steget klarar.`, hint: "Välj färre eller mindre filer." };
+  }
+  return null;
+}
+
+/**
+ * How far a step that reads its files one at a time got (`details.completed_items` of `total_items`), which Eneo says
+ * only once the run has failed. Eneo counts whatever a step works through in turn (files, the items of a list, the
+ * parts of a long text), so the count is files only when it is of as many as the step was given. The step's try is all
+ * or nothing: run again, it starts from its first file.
+ */
+function filesRead(error: FlowRunError, failed: FailedStepFiles | null): string | null {
+  const done = error.details?.completed_items;
+  const total = error.details?.total_items;
+  if (typeof done !== "number" || typeof total !== "number" || !Number.isInteger(done) || !Number.isInteger(total)) return null;
+  if (total < 1 || done < 0 || done >= total || total !== failed?.given) return null;
+  const read = done > 0 ? `läsa ${done} av ${total} filer` : total === 1 ? "inte läsa filen" : `inte läsa någon av de ${total} filerna`;
+  return `Steget hann ${read}, och börjar om från den första när det körs igen.`;
+}
+
 export interface RunErrorView {
   /** Vad som hände och ev. hur indata kan ändras, valt utifrån `code`; råd om att köra igen utifrån `retryable`. */
   summary: string;
@@ -195,21 +274,27 @@ export interface RunErrorView {
 
 /**
  * Vad resultatvyn visar för Eneos typade slutfel (`run.error`); stegens namn efter deras ordning. `input` is the
- * audio step of the run's own version of the contract, whose limit a run that was too long is told.
+ * audio step of the run's own version of the contract, whose limit a run that was too long is told. `failed` is what
+ * the failed step was given (failedStepFiles): the files of an upload field are then what the sentence is about.
  */
 export function runErrorView(
   error: FlowRunError,
   stepLabels: Record<number, string> = {},
   input: Pick<RunContractStepInput, "max_duration_seconds"> | null = null,
+  failed: FailedStepFiles | null = null,
 ): RunErrorView {
   const limit = input?.max_duration_seconds;
+  const ofField = failed && failed.field !== null ? fieldExplanation(error.code, { label: failed.field, given: failed.given }) : null;
   const explanation =
-    error.code === "typed_io_audio_exceeds_limit" && limit
+    ofField?.what ??
+    (error.code === "typed_io_audio_exceeds_limit" && limit
       ? `${TOO_LONG.slice(0, -1)} (högst ${formatDuration(limit * 1_000)}).`
-      : (RUN_ERROR_EXPLANATIONS[error.code] ?? "Körningen kunde inte slutföras.");
+      : (RUN_ERROR_EXPLANATIONS[error.code] ?? "Körningen kunde inte slutföras."));
   const summary = [
     explanation,
-    INPUT_HINTS[error.code],
+    ofField?.hint ?? INPUT_HINTS[error.code],
+    // A count is how far the work got; where the input itself has to change there was no work to count.
+    error.code in INPUT_HINTS ? null : filesRead(error, failed),
     error.retryable ? RETRY_ADVICE : CHECK_FIRST_ADVICE,
   ]
     .filter(Boolean)

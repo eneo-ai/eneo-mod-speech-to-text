@@ -46,6 +46,7 @@ export function RunFailure({
   onStartAgain,
   onChooseInput,
   contract = null,
+  inputWords = { choose: "Välj nytt ljud", same: "samma ljud" },
 }: {
   flowId: string;
   flowName: string;
@@ -67,6 +68,8 @@ export function RunFailure({
   onChooseInput?: () => void;
   /** The flow's run contract: what a run of its version without a result makes (`runOutput`). */
   contract?: RunContract | null;
+  /** What the ways on call the run's input (failureInputWords): audio, files, or both. */
+  inputWords?: { choose: string; same: string };
 }) {
   const { leaveFirst } = useContext(LeaveContext);
   const wayOnId = useId();
@@ -139,7 +142,7 @@ export function RunFailure({
               <ActionRow align="start">
                 {offerChooseInput && (
                   <Button
-                    label="Välj nytt ljud"
+                    label={inputWords.choose}
                     variant={offerStartAgain ? "secondary" : "primary"}
                     size="lg"
                     icon={<Icon icon={Upload} size="sm" color="inherit" />}
@@ -170,7 +173,7 @@ export function RunFailure({
             )}
             {offerStartAgain && (
               <Text as="p" type="supporting" id={`${wayOnId}s`} data-measure>
-                En ny körning använder samma ljud och uppgifter och gör om alla steg.
+                En ny körning använder {inputWords.same} och uppgifter och gör om alla steg.
               </Text>
             )}
             {/* What the run did finish stays last on the page (RunTranscript below): the way to it, which takes the focus
