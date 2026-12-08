@@ -334,6 +334,16 @@ export const eneoTheme = {
         }
       }
     },
+    "file-input": {
+      "base": {
+        ":focus-within": {
+          "outline": "var(--focus-outline-width) var(--focus-outline-style) var(--focus-outline-color)",
+          "outlineOffset": "calc(var(--border-width) * -1)",
+          "outlineWidth": "calc(var(--focus-outline-width) + var(--border-width))",
+          "boxShadow": "none"
+        }
+      }
+    },
     "dropdown-menu-item": {
       "base": {
         ":focus-visible": {

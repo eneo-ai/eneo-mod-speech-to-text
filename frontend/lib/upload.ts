@@ -125,18 +125,56 @@ export function isRuntimeFileInput(
   );
 }
 
-export function selectRuntimeInputStep(
-  contract: RunContract | null,
-): RunContractStepInput | null {
-  const steps = [...(contract?.steps_requiring_input ?? [])].sort((a, b) => {
+/** Whether a step takes audio: the one kind of input that can be recorded, and that Eneo measures and transcribes. */
+export function isAudioInput(step: Pick<RunContractStepInput, "input_format"> | null | undefined): boolean {
+  return step?.input_format?.toLowerCase() === "audio";
+}
+
+/** The steps a run gives input to, in the flow's order. */
+function inputSteps(contract: RunContract | null): RunContractStepInput[] {
+  return [...(contract?.steps_requiring_input ?? [])].sort((a, b) => {
     const aOrder = a.step_order ?? Number.MAX_SAFE_INTEGER;
     const bOrder = b.step_order ?? Number.MAX_SAFE_INTEGER;
     if (aOrder !== bOrder) return aOrder - bOrder;
     return a.step_id.localeCompare(b.step_id);
   });
+}
 
-  const fileLikeStep = steps.find((step) =>
-    isRuntimeFileInput(step.input_format),
-  );
-  return fileLikeStep ?? steps[0] ?? null;
+/** Every step of the flow that takes files, in the flow's order. A run sends each its own files (`step_inputs`). */
+export function uploadSteps(contract: RunContract | null): RunContractStepInput[] {
+  return inputSteps(contract).filter((step) => isRuntimeFileInput(step.input_format));
+}
+
+/**
+ * The flow's primary input step: the one a recording belongs to, and whose limits the recorder, live text and the
+ * transcript's views read. Its audio step when it has one, wherever that stands among the flow's steps; else its first
+ * step that takes files. The flow's other file steps are `uploadFieldSteps`.
+ */
+export function selectRuntimeInputStep(
+  contract: RunContract | null,
+): RunContractStepInput | null {
+  const files = uploadSteps(contract);
+  return files.find(isAudioInput) ?? files[0] ?? inputSteps(contract)[0] ?? null;
+}
+
+/**
+ * The steps the setup shows as upload fields, one each, in the flow's order: every step that takes files but an audio
+ * primary step, whose ways in are the recorder and its own drop zone. A flow without audio is a list of these.
+ */
+export function uploadFieldSteps(contract: RunContract | null): RunContractStepInput[] {
+  const primary = selectRuntimeInputStep(contract);
+  return uploadSteps(contract).filter((step) => !(isAudioInput(primary) && step.step_id === primary?.step_id));
+}
+
+// Which step's upload an error was the answer to, for the errors of the flow's upload fields: what the person is told
+// (the step's own limit, what it takes) is that step's, never the primary step's.
+const failedUploadSteps = new WeakMap<object, string>();
+
+export function markUploadStep(error: unknown, stepId: string): void {
+  if (typeof error === "object" && error !== null) failedUploadSteps.set(error, stepId);
+}
+
+/** The upload field's step a failed send stopped at (`markUploadStep`), or null: the primary step's, or no upload's. */
+export function uploadStepOf(error: unknown): string | null {
+  return typeof error === "object" && error !== null ? (failedUploadSteps.get(error) ?? null) : null;
 }

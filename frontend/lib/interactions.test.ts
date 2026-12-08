@@ -298,7 +298,7 @@ test("a refused start puts focus on the first detail that blocks it, whatever ki
     createElement(DetailsForm, { fields, details: {}, invalid: [], onChange: () => {}, suggestions: [], onNamesAdded: () => {} }),
   );
   for (const [name, role] of [["arende", "INPUT"], ["typ", "BUTTON"], ["deltagare", "INPUT"], ["livsomraden", "INPUT"]] as const) {
-    const session = { createDocument: async () => false, getSnapshot: () => ({ invalid: [name] }) } as unknown as import("./flow-session").FlowSession;
+    const session = { createDocument: async () => false, getSnapshot: () => ({ invalid: [name], missingFiles: [] }) } as unknown as import("./flow-session").FlowSession;
     await view.act(async () => {
       await createDocument(session);
       await new Promise((resolve) => requestAnimationFrame(resolve));
@@ -597,9 +597,9 @@ test("upload: the whole drop zone opens the file chooser, the chooser knows the 
   const { UploadPanel } = await import("../components/flow/UploadPanel");
   const inputRef = createRef<HTMLInputElement>();
   const chosen: string[] = [];
-  const step = { step_id: "step-doc", input_format: "document", accepted_mimetypes: ["text/markdown", "application/pdf"] };
+  const step = { step_id: "step-audio", input_format: "audio", accepted_mimetypes: ["audio/mpeg", "audio/ogg"] };
   const view = await mount(
-    createElement(UploadPanel, { step, file: null, audio: false, inputRef, onChoose: (file: File) => chosen.push(file.name) }),
+    createElement(UploadPanel, { step, file: null, inputRef, onChoose: (file: File) => chosen.push(file.name) }),
   );
   const input = inputRef.current!;
   let opened = 0;
@@ -608,13 +608,125 @@ test("upload: the whole drop zone opens the file chooser, the chooser knows the 
   const zone = view.container.querySelector<HTMLElement>("[data-drop-zone]")!;
   await view.act(async () => zone.querySelector("span")!.click());
   assert.equal(opened, 1, "a click anywhere on the zone opens the chooser");
-  assert.equal(input.accept, "text/markdown,.md,.markdown,application/pdf,.pdf");
+  assert.equal(input.accept, "audio/mpeg,.mp3,audio/ogg,.ogg,.oga");
   assert.equal(zone.tabIndex, -1, "the zone takes no focus: the primary button is the one keyboard stop");
   assert.equal(input.tabIndex, -1);
 
-  Object.defineProperty(input, "files", { value: [new File(["# Plan"], "underlag.md")], configurable: true });
+  Object.defineProperty(input, "files", { value: [new File(["ljud"], "mote.mp3")], configurable: true });
   await view.act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
-  assert.deepEqual(chosen, ["underlag.md"]);
+  assert.deepEqual(chosen, ["mote.mp3"]);
+  await view.unmount();
+});
+
+/** Two upload fields over files a page holds: Underlag takes many documents, ASI one. */
+async function uploadFields(missing: string[] = []) {
+  const { createElement, useState } = await import("react");
+  const { UploadFields } = await import("../components/flow/UploadFields");
+  type Chosen = import("./flow-session").ChosenFile;
+  const steps = [
+    { step_id: "step-underlag", step_order: 1, input_format: "document", label: "Underlag", description: "Utredningens underlag", required: false, max_files: 1000, accepted_mimetypes: ["application/pdf"] },
+    { step_id: "step-asi", step_order: 2, input_format: "document", label: "ASI", description: "Ladda upp ASI-intervjun.", max_files: 1, max_file_size_bytes: 1024, accepted_mimetypes: ["application/pdf"] },
+  ];
+  const calls: string[] = [];
+  function Fields() {
+    const [files, setFiles] = useState<Record<string, Chosen[]>>({});
+    return createElement(UploadFields, {
+      steps,
+      files,
+      problems: { "step-underlag": "”bild.png” lades inte till: filtypen stöds inte." },
+      missing,
+      onAdd: (stepId: string, picked: File[]) => {
+        calls.push(`add ${stepId}: ${picked.map((file) => file.name).join(", ")}`);
+        setFiles((held) => ({ ...held, [stepId]: [...(held[stepId] ?? []), ...picked.map((file) => ({ blob: file, filename: file.name }))] }));
+      },
+      onRemove: (stepId: string, file: Chosen) => {
+        calls.push(`remove ${stepId}: ${file.filename}`);
+        setFiles((held) => ({ ...held, [stepId]: (held[stepId] ?? []).filter((other) => other !== file) }));
+      },
+    });
+  }
+  const view = await mount(createElement(Fields));
+  const chooser = (stepId: string) => view.container.querySelector<HTMLInputElement>(`[data-upload-field="${stepId}"]`)!;
+  const choose = async (stepId: string, names: string[]) => {
+    const input = chooser(stepId);
+    Object.defineProperty(input, "files", { value: names.map((name) => new File(["%PDF"], name, { type: "application/pdf" })), configurable: true });
+    await view.act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+  };
+  return { view, calls, chooser, choose };
+}
+
+test("upload fields: each step has its own field with the author's name and words, what it takes, and its own chooser", async () => {
+  const { view, calls, chooser, choose } = await uploadFields(["step-asi"]);
+  const text = view.container.textContent ?? "";
+  assert.match(text, /Underlag/);
+  assert.match(text, /Utredningens underlag\. Tar emot PDF, högst 1 000 filer\./, "the author's words end as a sentence before what the step takes");
+  assert.match(text, /Ladda upp ASI-intervjun\. Tar emot PDF, en fil, högst 1 kB\./);
+  assert.match(text, /”bild\.png” lades inte till: filtypen stöds inte\./, "what the last pick was answered stands under its field");
+  assert.match(text, /Lägg till en fil för att skapa dokumentet\./, "a required field a send found empty says so");
+  assert.equal(chooser("step-underlag").multiple, true);
+  assert.equal(chooser("step-asi").multiple, false, "a step that takes one file offers one");
+  assert.equal(chooser("step-underlag").accept, "application/pdf,.pdf");
+
+  await choose("step-underlag", ["utredning.pdf", "samtal.pdf"]);
+  await choose("step-asi", ["asi.pdf"]);
+  assert.deepEqual(calls, ["add step-underlag: utredning.pdf, samtal.pdf", "add step-asi: asi.pdf"]);
+  assert.ok(button(view.container, "Ta bort utredning.pdf") && button(view.container, "Ta bort samtal.pdf") && button(view.container, "Ta bort asi.pdf"), "each file has its own Ta bort");
+  await view.unmount();
+});
+
+test("upload fields: Ta bort takes one file, says so, and keeps the focus in the field", async () => {
+  const { uploadFieldControl } = await import("../components/flow/upload-field-controls");
+  const { view, calls, choose } = await uploadFields();
+  await choose("step-underlag", ["ett.pdf", "tva.pdf", "tre.pdf"]);
+  const frame = () => view.act(async () => void (await new Promise((resolve) => requestAnimationFrame(resolve))));
+  const remove = async (name: string) => {
+    await view.act(async () => button(view.container, `Ta bort ${name}`)!.click());
+    await frame();
+  };
+
+  await remove("tva.pdf");
+  assert.equal(calls.at(-1), "remove step-underlag: tva.pdf");
+  assert.equal(button(view.container, "Ta bort tva.pdf"), null);
+  assert.equal(view.container.querySelector('[role="status"]')?.textContent, "tva.pdf togs bort.");
+  assert.equal(document.activeElement, button(view.container, "Ta bort tre.pdf"), "the file that took the removed one's place");
+  await remove("tre.pdf");
+  assert.equal(document.activeElement, button(view.container, "Ta bort ett.pdf"), "the last file, when the one removed was last");
+  await remove("ett.pdf");
+  const control = uploadFieldControl("step-underlag");
+  assert.ok(control, "the field has a control to return to");
+  assert.equal(document.activeElement, control, "no file left: the field's own button");
+  assert.equal(view.container.querySelectorAll("[data-remove-file]").length, 0);
+  await view.unmount();
+});
+
+test("a refused start puts focus on the upload field that lacks a file, before any detail", async () => {
+  const { createElement } = await import("react");
+  const { DetailsForm, createDocument } = await import("../components/flow/DetailsForm");
+  const { UploadFields } = await import("../components/flow/UploadFields");
+  const { uploadFieldControl } = await import("../components/flow/upload-field-controls");
+  const steps = [
+    { step_id: "step-underlag", step_order: 1, input_format: "document", label: "Underlag", required: false },
+    { step_id: "step-asi", step_order: 2, input_format: "document", label: "ASI" },
+  ];
+  const fields = [{ name: "arende", label: "Ärende", type: "text", required: true }] as import("./api").FormField[];
+  const view = await mount(
+    createElement(DetailsForm, {
+      fields,
+      details: {},
+      invalid: ["arende"],
+      onChange: () => {},
+      suggestions: [],
+      onNamesAdded: () => {},
+      uploads: createElement(UploadFields, { steps, files: {}, problems: {}, missing: ["step-asi"], onAdd: () => {}, onRemove: () => {} }),
+    }),
+  );
+  const session = { createDocument: async () => false, getSnapshot: () => ({ invalid: ["arende"], missingFiles: ["step-asi"] }) } as unknown as import("./flow-session").FlowSession;
+  await view.act(async () => {
+    await createDocument(session);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  });
+  assert.ok(uploadFieldControl("step-asi"));
+  assert.equal(document.activeElement, uploadFieldControl("step-asi"), "the fields stand first in the form, so the first thing in the way is the empty one");
   await view.unmount();
 });
 
@@ -623,7 +735,7 @@ test("upload: a file dropped on the zone is chosen, the first of several; someth
   const { UploadPanel } = await import("../components/flow/UploadPanel");
   const chosen: string[] = [];
   const view = await mount(
-    createElement(UploadPanel, { step: null, file: null, audio: true, inputRef: createRef<HTMLInputElement>(), onChoose: (file: File) => chosen.push(file.name) }),
+    createElement(UploadPanel, { step: null, file: null, inputRef: createRef<HTMLInputElement>(), onChoose: (file: File) => chosen.push(file.name) }),
   );
   const zone = view.container.querySelector<HTMLElement>("[data-drop-zone]")!;
   const drag = (type: string, types: string[], files: File[] = []) => {

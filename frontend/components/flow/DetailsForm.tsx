@@ -1,10 +1,11 @@
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { CheckboxList, CheckboxListItem } from "@astryxdesign/core/CheckboxList";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { Selector } from "@astryxdesign/core/Selector";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { ParticipantsInput } from "@/components/flow/ParticipantsInput";
+import { uploadFieldControl } from "@/components/flow/upload-field-controls";
 import styles from "@/components/flow/DetailsForm.module.css";
 import type { FormField } from "@/lib/api";
 import { MAX_SPEAKER_COUNT, readSpeakerCount, type DetailValue, type FlowSession } from "@/lib/flow-session";
@@ -74,12 +75,13 @@ function focusDetail(control: HTMLElement | null) {
   (control.closest<HTMLElement>(".astryx-field") ?? control).scrollIntoView({ block: "nearest" });
 }
 
-/** "Skapa dokument"; when a required detail is missing, focus goes to it. */
+/** "Skapa dokument"; when a required upload field is empty or a required detail is missing, focus goes to the first. */
 export async function createDocument(session: FlowSession): Promise<void> {
   if (await session.createDocument()) return;
-  const [first] = session.getSnapshot().invalid;
-  // After the next paint, so details folded into one line have opened.
-  if (first) requestAnimationFrame(() => focusDetail(detailControl(first)));
+  const { missingFiles, invalid } = session.getSnapshot();
+  // The upload fields stand first in the form. After the next paint, so details folded into one line have opened.
+  if (missingFiles[0]) requestAnimationFrame(() => focusDetail(uploadFieldControl(missingFiles[0])));
+  else if (invalid[0]) requestAnimationFrame(() => focusDetail(detailControl(invalid[0])));
 }
 
 function options(field: FormField): string[] {
@@ -89,8 +91,12 @@ function options(field: FormField): string[] {
     : [];
 }
 
-/** The details the flow asks for; a `list` field is a chip input, and a `multiselect` a checkbox per option. */
+/**
+ * The details the flow asks for; a `list` field is a chip input, and a `multiselect` a checkbox per option. The flow's
+ * upload fields (`uploads`) stand first in the same form: they are filled in for the run as the details are.
+ */
 export function DetailsForm({
+  uploads,
   fields,
   details,
   invalid,
@@ -102,6 +108,8 @@ export function DetailsForm({
   countField = null,
   makesText = false,
 }: {
+  /** The flow's upload fields (UploadFields), or nothing for a flow that has none. */
+  uploads?: ReactNode;
   fields: FormField[];
   details: Record<string, DetailValue>;
   /** Details that block sending: a required one empty, or the flow's own speaker count holding no count. */
@@ -118,11 +126,12 @@ export function DetailsForm({
   /** The flow ends in text, not a file. */
   makesText?: boolean;
 }) {
-  if (fields.length === 0) return null;
+  if (fields.length === 0 && !uploads) return null;
   // Required is the form's default: a field says only when it is optional ("Valfritt"), and every one of them still
   // says "required" to a screen reader before sending, not only once the send finds it missing.
   return (
     <FormLayout defaultOptionality="required">
+      {uploads}
       {[...fields]
         .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
         .map((field) => {

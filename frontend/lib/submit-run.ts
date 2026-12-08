@@ -1,6 +1,7 @@
 /**
- * The one path from input to an Eneo run: upload each file to the flow's input
- * step, then start the run with the files in order. Network failures, 408,
+ * The one path from input to an Eneo run: upload each file to the step it is
+ * for (the primary input step's, then each upload field's), then start the run
+ * with every step's files in order. Network failures, 408,
  * 429 and 5xx are retried with backoff (1 s doubling to 60 s), sooner when the
  * connection comes back; any other 4xx stops with Eneo's typed error. A module
  * whose upload places are all taken (uploads_busy) is waited for at its own pace:
@@ -30,7 +31,7 @@ import type { OnlineStatus } from "./online-status";
 import { formatBytes, formatDuration } from "./format";
 import { ALREADY_SENT, IN_USE_ELSEWHERE, NOT_ON_DEVICE, type RecordingStore, type RunRequest } from "./recording-store";
 import { runInputFiles } from "./run-files";
-import { selectRuntimeInputStep } from "./upload";
+import { markUploadStep, selectRuntimeInputStep, uploadSteps } from "./upload";
 
 const MAX_RETRY_DELAY_MS = 60_000;
 
@@ -200,14 +201,25 @@ export interface SubmitDeps {
   startRun: typeof startRun;
 }
 
+/** The files for one of the flow's upload fields: uploaded to that step, and sent in its own entry of step_inputs. */
+export interface StepFiles {
+  stepId: string;
+  files: Pick<SubmitFile, "blob" | "filename" | "fileId">[];
+}
+
 interface SubmitBase extends RetryOptions {
   flowId: string;
   contract: RunContract;
+  /** The primary input step (selectRuntimeInputStep), which `files` are for. */
   stepId: string | null;
   files: SubmitFile[];
+  /** The upload fields' files, per step. Sent after the primary step's, so a recording's parts go first. */
+  stepFiles?: StepFiles[];
   inputPayload: Record<string, unknown>;
   onProgress?: (progress: SubmitProgress) => void;
   onUploaded?: (index: number, fileId: string) => void | Promise<void>;
+  /** One of an upload field's files is uploaded. Its id belongs to that step. */
+  onStepFileUploaded?: (stepId: string, index: number, fileId: string) => void | Promise<void>;
   /** The file's upload in parts was made or asked to complete (its handle to keep), or is gone (null). */
   onUploadHandle?: (index: number, handle: UploadHandle | null) => Promise<void>;
   /** The run's speaker-label choice; only when the contract makes it selectable. */
@@ -257,7 +269,9 @@ export async function submitRun(
     );
   }
 
-  const total = files.reduce((sum, file) => sum + (file.fileId ? 0 : file.blob.size), 0);
+  const stepFiles = (params.stepFiles ?? []).filter((step) => step.files.length > 0);
+  const everyFile = [...files, ...stepFiles.flatMap((step) => step.files)];
+  const total = everyFile.reduce((sum, file) => sum + (file.fileId ? 0 : file.blob.size), 0);
   let sent = 0;
   // Whether the page has been told the send is uploading: it shows a wait, and Avbryt, only once it has.
   let reported = false;
@@ -268,12 +282,13 @@ export async function submitRun(
     params.onProgress?.({ filename, loaded, total, percent: total > 0 ? Math.round((loaded / total) * 100) : 100 });
   };
 
-  const fileIds: string[] = [];
-  for (const [index, file] of files.entries()) {
-    if (file.fileId) {
-      fileIds.push(file.fileId);
-      continue;
-    }
+  /** One file to its own step; the id Eneo gave it, an earlier send's when it has one. */
+  const uploadTo = async (
+    toStep: string,
+    file: SubmitFile,
+    onHandle?: (handle: UploadHandle | null) => Promise<void> | undefined,
+  ): Promise<string> => {
+    if (file.fileId) return file.fileId;
     // An upload an earlier send began shows its progress from where the module has it, once it has said.
     if (!file.upload) report(file.filename, sent);
     // A wait before the module has said (no place for it, or no connection) is still the upload's, shown with Avbryt:
@@ -287,23 +302,29 @@ export async function submitRun(
     };
     const uploaded = await withRetry(
       () =>
-        deps.upload(flowId, stepId!, file.blob, file.filename, {
+        deps.upload(flowId, toStep, file.blob, file.filename, {
           signal: params.signal,
           runtimeUploadPolicy: contract.runtime_upload_policy,
           onProgress: ({ loaded }) => report(file.filename, sent + loaded),
           resume: file.upload,
-          onHandle: async (handle) => params.onUploadHandle?.(index, handle),
+          onHandle: async (handle) => onHandle?.(handle),
         }),
       // A lost connection is still waited out; the file stays on the device either way.
       { ...params, onWait, maxServerErrorTries: UPLOAD_SERVER_ERROR_TRIES, fileInEachTry: !sendsInParts(file.blob) },
     );
     sent += file.blob.size;
-    fileIds.push(uploaded.id);
-    await params.onUploaded?.(index, uploaded.id);
-  }
+    return uploaded.id;
+  };
 
-  const body: Json = { expected_flow_version: contract.published_flow_version };
+  const fileIds: string[] = [];
+  for (const [index, file] of files.entries()) {
+    const fileId = await uploadTo(stepId!, file, (handle) => params.onUploadHandle?.(index, handle));
+    fileIds.push(fileId);
+    if (!file.fileId) await params.onUploaded?.(index, fileId);
+  }
+  const stepInputs: Record<string, Json> = {};
   if (fileIds.length > 0) {
+    // What only a recording says of its files goes on the primary step's entry, never on a field's.
     const input: Json = { file_ids: fileIds };
     if (params.streamed) {
       input.streamed = true;
@@ -312,8 +333,27 @@ export async function submitRun(
     if (fileIds.length > 1 && params.singleRecording && contract.transcription?.single_recording) {
       input.single_recording = true;
     }
-    body.step_inputs = { [stepId!]: input };
+    stepInputs[stepId!] = input;
   }
+  for (const step of stepFiles) {
+    const ids: string[] = [];
+    for (const [index, file] of step.files.entries()) {
+      try {
+        const fileId = await uploadTo(step.stepId, file);
+        ids.push(fileId);
+        if (!file.fileId) await params.onStepFileUploaded?.(step.stepId, index, fileId);
+      } catch (error) {
+        // Whoever words the failure reads the limits of the step it was for (uploadStepOf).
+        markUploadStep(error, step.stepId);
+        throw error;
+      }
+    }
+    // A step is one entry: a field that is the primary step itself (a flow without audio) has no other.
+    stepInputs[step.stepId] = { file_ids: ids };
+  }
+
+  const body: Json = { expected_flow_version: contract.published_flow_version };
+  if (Object.keys(stepInputs).length > 0) body.step_inputs = stepInputs;
   if (Object.keys(params.inputPayload).length > 0) body.input_payload_json = params.inputPayload;
   if (params.speakerLabels !== undefined) body.speaker_labels = params.speakerLabels;
   if (params.maxSpeakers !== undefined) body.max_speakers = params.maxSpeakers;
@@ -547,43 +587,54 @@ export async function retryFailedRun(
 }
 
 const INPUT_CHANGED =
-  "Flödet har ändrats sedan körningen och tar nu emot andra uppgifter eller filer. Gör en ny inspelning eller välj filen på nytt.";
+  "Flödet har ändrats sedan körningen och tar nu emot andra uppgifter eller filer. Gör en ny inspelning eller välj filerna på nytt.";
 
 /**
- * A new run with the failed run's audio, already in Eneo, its details and its
+ * A new run with the failed run's files, already in Eneo, each at the step it was given to, its details and its
  * speaker choices, against `contract`: the way on when Eneo cannot continue the
  * run (the flow changed since, or nothing finished) and after a cancelled run.
  * Its key names the source, apart from the retry's, since the source was keyed
- * on this same body. When the flow now takes its input at another step, fewer
- * files or a detail the run lacks, the input needs another look: `review` says
- * so. Null when the run has no audio to start again with.
+ * on this same body. When any step no longer fits (it takes no files now, or fewer, a step that requires files got
+ * none, the run takes fewer in all) or the flow asks a detail the run lacks, the input needs another look: `review`
+ * says so. Null when the run was given no files to start again with.
  */
 export function startAgainRequest(
   failed: Pick<FlowRunPublic, "id" | "input_payload_json" | "speaker_labels" | "max_speakers">,
   steps: readonly FlowRunStep[],
   contract: RunContract,
 ): RunRequest | { review: string } | null {
-  const audio = runInputFiles(steps);
-  if (!audio) return null;
-  const { step: inputStep, fileIds } = audio;
-  const step = selectRuntimeInputStep(contract);
+  const given = runInputFiles(steps);
+  if (given.length === 0) return null;
+  const takes = uploadSteps(contract);
+  const primary = selectRuntimeInputStep(contract);
   const payload = failed.input_payload_json ?? {};
   const fits =
-    step?.step_id === inputStep.step_id &&
-    fileIds.length <= (step.max_files ?? Infinity) &&
+    given.every(({ step, fileIds }) => {
+      const now = takes.find((input) => input.step_id === step.step_id);
+      return now !== undefined && fileIds.length <= (now.max_files ?? Infinity);
+    }) &&
+    takes.every((input) => input.required === false || given.some(({ step }) => step.step_id === input.step_id)) &&
+    given.reduce((sum, { fileIds }) => sum + fileIds.length, 0) <= (contract.aggregate_max_files ?? Infinity) &&
     (contract.form_fields ?? []).every((field) => !field.required || filledValue(payload[field.name]));
-  if (!step || !fits) return { review: INPUT_CHANGED };
-  const input: Json = { file_ids: fileIds };
-  // Parts of one recording stay one recording where the flow still takes the flag.
-  if (fileIds.length > 1 && inputStep.runtime_input_single_recording === true && contract.transcription?.single_recording === true) {
-    input.single_recording = true;
+  if (!fits) return { review: INPUT_CHANGED };
+  const stepInputs: Record<string, Json> = {};
+  for (const { step, fileIds } of given) {
+    const input: Json = { file_ids: fileIds };
+    // What a recording said of its files is said again only on the primary step's entry, where a recording goes.
+    if (step.step_id === primary?.step_id) {
+      // Parts of one recording stay one recording where the flow still takes the flag.
+      if (fileIds.length > 1 && step.runtime_input_single_recording === true && contract.transcription?.single_recording === true) {
+        input.single_recording = true;
+      }
+      // Audio streamed while recorded goes as it went, with the live transcript the run named: Eneo uses it or says why not.
+      if (step.runtime_input_streamed === true) {
+        input.streamed = true;
+        if (step.runtime_input_live_transcript_id) input.live_transcript_id = step.runtime_input_live_transcript_id;
+      }
+    }
+    stepInputs[step.step_id] = input;
   }
-  // Audio streamed while recorded goes as it went, with the live transcript the run named: Eneo uses it or says why not.
-  if (inputStep.runtime_input_streamed === true) {
-    input.streamed = true;
-    if (inputStep.runtime_input_live_transcript_id) input.live_transcript_id = inputStep.runtime_input_live_transcript_id;
-  }
-  const body: Json = { expected_flow_version: contract.published_flow_version, step_inputs: { [step.step_id]: input } };
+  const body: Json = { expected_flow_version: contract.published_flow_version, step_inputs: stepInputs };
   if (Object.keys(payload).length > 0) body.input_payload_json = payload;
   // The run's own choices, where the flow still lets a run make them; a choice it no longer offers is dropped.
   const option = contract.transcription?.speaker_labels;
@@ -608,7 +659,7 @@ type StartAgainOutcome =
  * "Starta en ny körning", against the flow as it is published now, for as
  * long as the page that asked lives: a signal that ends before, during or just
  * after a request gives null, so the page sends nothing more and neither
- * shows nor follows a run. Null too when there is no audio to start again with.
+ * shows nor follows a run. Null too when the run was given no files to start again with.
  */
 export async function startAgain(
   flowId: string,
@@ -631,7 +682,7 @@ export async function startAgain(
       const run = await askRun(() => deps.startRun(flowId, request.body, request.idempotencyKey, opts.signal), opts);
       return opts.signal?.aborted ? null : { kind: "started", run, contract };
     } catch (error) {
-      // Eneo no longer keeps the run's audio: starting again cannot work, so the page goes back to a new recording or
+      // Eneo no longer keeps one of the run's files: starting again cannot work, so the page goes back to a new recording or
       // file rather than offer the same button again.
       if (error instanceof ApiError && error.code === "flow_run_input_file_not_found" && !opts.signal?.aborted) {
         return { kind: "review", message: INPUT_GONE, contract };

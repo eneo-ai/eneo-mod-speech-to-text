@@ -55,6 +55,21 @@ test("a flow that takes a document, or no file, has no account of audio", () => 
   assert.equal(guide(contract({ steps_requiring_input: [] }), RECORDS), null);
 });
 
+test("a flow with a document step before its audio step still has its account of the audio", () => {
+  const flow = contract({
+    steps_requiring_input: [
+      { step_id: "step-bilagor", step_order: 1, input_format: "document", required: true },
+      { step_id: "step-audio", step_order: 2, input_format: "audio", required: true },
+    ],
+  });
+  assert.deepEqual(availableModes(flow, RECORDS_AND_STREAMS), ["stromma", "spela-in", "ladda-upp"], "the audio step offers recording wherever it stands");
+  assert.deepEqual(guide(flow, RECORDS_AND_STREAMS)?.steps, [
+    "Du spelar in eller laddar upp ljud.",
+    "Ljudet görs om till text.",
+    "Du får ett dokument att ladda ner.",
+  ]);
+});
+
 test("the last line follows how the result is delivered, never what the flow makes", () => {
   const last = (delivery: "payload" | "artifact" | "outbound_http" | null | undefined) =>
     guide(contract({ final_output: { output_type: "text", delivery } }), UPLOAD_ONLY)?.steps.at(-1);

@@ -10,11 +10,15 @@ import {
   baseMimetype,
   isMimeAllowed,
   isRuntimeFileInput,
+  markUploadStep,
   pickSupportedAudioMimetype,
   resolveRuntimeUploadIdleTimeoutMs,
   resolveRuntimeUploadInitialTimeoutMs,
   resolveRuntimeUploadResponseTimeoutMs,
   selectRuntimeInputStep,
+  uploadFieldSteps,
+  uploadStepOf,
+  uploadSteps,
 } from "./upload";
 
 if (!globalThis.crypto) {
@@ -108,18 +112,66 @@ test("the recorder prefers Opus and falls back to the browser's own format", () 
   assert.equal(pickSupportedAudioMimetype(undefined, safari), "audio/mp4");
 });
 
-test("runtime input selection uses the first published file input by step order", () => {
-  const contract = {
-    flow_id: "flow",
-    published_flow_version: 1,
-    form_fields: [],
-    steps_requiring_input: [
-      { step_id: "document-step", step_order: 2, input_format: "document" },
-      { step_id: "audio-step", step_order: 1, input_format: "audio" },
-    ],
-  };
+const flowWith = (...steps: { step_id: string; step_order?: number; input_format: string }[]) => ({
+  flow_id: "flow",
+  published_flow_version: 1,
+  form_fields: [],
+  steps_requiring_input: steps,
+});
+const stepIds = (steps: { step_id: string }[]) => steps.map((step) => step.step_id);
 
-  assert.equal(selectRuntimeInputStep(contract)?.step_id, "audio-step");
+test("the primary input step is the flow's audio step wherever it stands, else its first file step by step order", () => {
+  const audioFirst = flowWith(
+    { step_id: "document-step", step_order: 2, input_format: "document" },
+    { step_id: "audio-step", step_order: 1, input_format: "audio" },
+  );
+  assert.equal(selectRuntimeInputStep(audioFirst)?.step_id, "audio-step");
+
+  // A document step before the audio step: the recording still belongs to the audio step.
+  const documentFirst = flowWith(
+    { step_id: "audio-step", step_order: 2, input_format: "Audio" },
+    { step_id: "document-step", step_order: 1, input_format: "document" },
+  );
+  assert.equal(selectRuntimeInputStep(documentFirst)?.step_id, "audio-step");
+
+  const documents = flowWith(
+    { step_id: "asi", step_order: 2, input_format: "document" },
+    { step_id: "underlag", step_order: 1, input_format: "document" },
+  );
+  assert.equal(selectRuntimeInputStep(documents)?.step_id, "underlag");
+  assert.equal(selectRuntimeInputStep(null), null);
+});
+
+test("every step that takes files is an upload field, in the flow's order, but an audio primary step", () => {
+  const documents = flowWith(
+    { step_id: "asi", step_order: 2, input_format: "document" },
+    { step_id: "underlag", step_order: 1, input_format: "document" },
+    { step_id: "fraga", step_order: 3, input_format: "text" },
+  );
+  assert.deepEqual(stepIds(uploadSteps(documents)), ["underlag", "asi"], "a step that takes no file is none of them");
+  assert.deepEqual(stepIds(uploadFieldSteps(documents)), ["underlag", "asi"], "a flow without audio is a list of fields, its primary step too");
+
+  const withAudio = flowWith(
+    { step_id: "bilagor", step_order: 1, input_format: "document" },
+    { step_id: "ljud", step_order: 2, input_format: "audio" },
+    { step_id: "mer-ljud", step_order: 3, input_format: "audio" },
+  );
+  assert.deepEqual(stepIds(uploadSteps(withAudio)), ["bilagor", "ljud", "mer-ljud"]);
+  assert.deepEqual(stepIds(uploadFieldSteps(withAudio)), ["bilagor", "mer-ljud"], "the audio step is the recorder's; a second one is a field");
+
+  const audioOnly = flowWith({ step_id: "ljud", step_order: 1, input_format: "audio" });
+  assert.deepEqual(uploadFieldSteps(audioOnly), [], "a flow with one audio step has no upload field");
+  assert.deepEqual(uploadFieldSteps(null), []);
+});
+
+test("a failed upload remembers the upload field's step it was for", () => {
+  const error = new Error("refused");
+  assert.equal(uploadStepOf(error), null, "the primary step's, or no upload's");
+  markUploadStep(error, "asi");
+  assert.equal(uploadStepOf(error), "asi");
+  assert.equal(uploadStepOf("refused"), null);
+  markUploadStep("refused", "asi");
+  assert.equal(uploadStepOf("refused"), null, "only an error object can carry it");
 });
 
 test("runtime input selection falls back to file inputs before arbitrary steps", () => {

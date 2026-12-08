@@ -144,7 +144,7 @@ BUILD = {"ok": True, "revision": "c5d54608d5833737677157bde44b95b969e67bbb", "bu
 # Every identifier the stub hands out is one of tests/fixtures/ids.json, which the gate's specs read too: the backend's live
 # route takes UUIDs for the flow and the step, and Eneo's own ids are UUIDs.
 IDS = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "ids.json").read_text())
-F1, F2, F3, F4, F5 = (IDS["flows"][f"flow{n}"] for n in range(1, 6))
+F1, F2, F3, F4, F5, F6, F7 = (IDS["flows"][f"flow{n}"] for n in range(1, 8))
 AUDIO_STEP_ID, REVIEW_STEP_ID, REPORT_STEP_ID = IDS["steps"]["audio"], IDS["steps"]["review"], IDS["steps"]["report"]
 RUN, FILE, CHECKPOINT_ID, RESULT = IDS["runs"], IDS["files"], IDS["checkpoints"], IDS["results"]
 
@@ -166,6 +166,18 @@ AUDIO_STEP = {
     "max_file_size_bytes": 200 * 1024 * 1024,
     "accepted_mimetypes": ["audio/webm", "audio/mpeg", "audio/wav", "audio/mp4", "audio/x-m4a", "audio/ogg"],
 }
+
+
+def document_step(key, order, label, description, required, max_files):
+    """A step that takes documents, as the run contract lists it: the author's name and help text for the person."""
+    return {
+        "step_id": IDS["steps"][key], "step_order": order, "label": label, "description": description,
+        "input_format": "document", "required": required, "max_files": max_files, "max_file_size_bytes": 50 * 1024 * 1024,
+        "accepted_mimetypes": ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                               "text/plain"],
+    }
+
+
 LIVE_ON = {"live": {"available": True, "reason": None}, "speaker_labels": {"selectable": True, "required": False, "default": False},
            "max_speakers": {"form_field": None, "participants_field": "deltagare"}}
 
@@ -209,6 +221,22 @@ FLOWS = {f["published"]["id"]: f for f in [
     # A flow that asks a date (the lazy calendar of the details form), kept out of the list: no state of the list changes.
     flow(F5, "Nämndmöte med mötesdatum", "Frågar efter dagen mötet hölls.", 1, ("space-1", "Kommunledningskontoret"),
          [{"name": "motesdatum", "label": "Mötesdatum", "type": "date", "required": False, "order": 1}], listed=False),
+    # A flow without audio, two steps that each take documents: an upload field for each, neither required. Kept out of
+    # the list, as F7 is: no state of the list changes.
+    flow(F6, "Utredning till sammanställning", "Sammanställer en utredning ur dess underlag.", 1, ("space-2", "Socialtjänsten"),
+         [{"name": "arende", "label": "Ärende", "type": "text", "required": False, "order": 1}], listed=False,
+         steps_requiring_input=[
+             document_step("underlag", 1, "Underlag", "Alla typer av utredningsunderlag förutom ASI", False, 1000),
+             document_step("asi", 2, "ASI", "Ladda upp ASIn (en eller flera filer)", False, 1000)],
+         aggregate_max_files=2000,
+         final_output={"output_type": "docx", "delivery": "artifact"}),
+    # A document step before the audio step, which it requires files for: the audio step is still the one that is recorded.
+    flow(F7, "Möte med bilagor till protokoll", "Skriver ett protokoll ur mötets ljud och dess bilagor.", 1,
+         ("space-1", "Kommunledningskontoret"), [PARTICIPANTS], listed=False,
+         steps_requiring_input=[document_step("bilagor", 1, "Bilagor", "Dagordning och handlingar till mötet.", True, 5),
+                                dict(AUDIO_STEP, step_order=2)],
+         aggregate_max_files=15,
+         final_output={"output_type": "docx", "delivery": "artifact"}),
 ]}
 
 
@@ -1179,7 +1207,8 @@ class Handler(BaseHTTPRequestHandler):
                 if fid == F3:
                     return self.send(409, {"code": "flow_run_stale_version", "detail": "The flow has a newer published version."})
                 # As Eneo checks a step's input: a live transcript only with streamed audio, and streamed only with files.
-                audio = next(iter((self.json_body().get("step_inputs") or {}).values()), {})
+                # The audio step's entry, whichever others the run has: a flow may take documents at steps of their own.
+                audio = (self.json_body().get("step_inputs") or {}).get(AUDIO_STEP_ID, {})
                 if audio.get("live_transcript_id") and not audio.get("streamed"):
                     return self.send(400, {"code": "flow_run_live_transcript_requires_streamed",
                                            "message": "A live transcript is sent only with streamed audio: set streamed."})

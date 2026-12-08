@@ -1,10 +1,12 @@
 /**
  * The one owner of the flow page's input side: how the audio comes in
- * (Strömma, Spela in, Ladda upp), the details the flow asks for, the speaker
- * choice, and the phase from setup to a recording that is ready to become a
- * document. Capturing belongs to the RecordingCapture this class owns; the
- * phase is read from it and never copied. Upload, run and result belong to
- * the page's run code.
+ * (Strömma, Spela in, Ladda upp), the files of the flow's upload fields (one
+ * field for each further step that takes files, and for every file step of a
+ * flow without audio), the details the flow asks for, the speaker choice, and
+ * the phase from setup to a recording that is ready to become a document.
+ * Capturing belongs to the RecordingCapture this class owns; the phase is
+ * read from it and never copied. Upload, run and result belong to the page's
+ * run code.
  */
 
 import {
@@ -22,7 +24,7 @@ import { END_UNCONFIRMED, RecordingCapture, type CaptureDeps, type CaptureLimits
 import { ALREADY_SENT, IN_USE_ELSEWHERE, type RecordingStore, type StoredRecording } from "./recording-store";
 import { formatBytes, formatDuration } from "./format";
 import type { LivePiece, LiveSnapshot } from "./live-transcriber";
-import { baseMimetype, isMimeAllowed, isRuntimeFileInput, selectRuntimeInputStep } from "./upload";
+import { baseMimetype, isAudioInput, isMimeAllowed, isRuntimeFileInput, selectRuntimeInputStep, uploadFieldSteps, uploadStepOf } from "./upload";
 import type { KeyValueStorage } from "./browser-storage";
 import { createActionLabel, makesText } from "./flow-output";
 import { lastFlowKey } from "./last-used-flow";
@@ -52,6 +54,8 @@ export interface ChosenFile {
 
 export interface SubmitRequest {
   input: { kind: "recording"; recording: StoredRecording } | ({ kind: "file" } & ChosenFile) | null;
+  /** The files of the flow's upload fields (uploadFieldSteps), per step in the flow's order; a field with none is left out. */
+  stepFiles: { stepId: string; files: readonly ChosenFile[] }[];
   /** The details as the run's input_payload_json. */
   payload: Record<string, unknown>;
   /** Sent only when the contract lets the run choose. */
@@ -170,18 +174,59 @@ function unsupported(accepted: string[] | undefined): Problem {
   return { title: "Filtypen stöds inte.", detail: formats ? `Flödet tar emot ${formats}.` : undefined };
 }
 
+/** Why a step does not take a file, or null when it does: the one check of a pick, for the primary step and for a field. */
+function fileFault(file: { name: string; type: string; size: number }, step: RunContractStepInput | null): "type" | "empty" | "size" | null {
+  const accepted = step?.accepted_mimetypes;
+  const type = uploadType(file, accepted);
+  if (type && !isMimeAllowed(type, accepted)) return "type";
+  if (file.size === 0) return "empty";
+  if (step?.max_file_size_bytes && file.size > step.max_file_size_bytes) return "size";
+  return null;
+}
+
 /** Whether the flow's input step takes this file, said in plain words when it does not. */
 function fileProblem(
   file: { name: string; type: string; size: number },
   step: RunContractStepInput | null,
 ): Problem | null {
-  const accepted = step?.accepted_mimetypes;
-  const type = uploadType(file, accepted);
-  if (type && !isMimeAllowed(type, accepted)) return unsupported(accepted);
-  if (file.size === 0) return { title: "Filen är tom.", detail: "Välj en annan fil." };
-  if (step?.max_file_size_bytes && file.size > step.max_file_size_bytes) return oversized(step.max_file_size_bytes, step.input_format);
+  const fault = fileFault(file, step);
+  if (fault === "type") return unsupported(step?.accepted_mimetypes);
+  if (fault === "empty") return { title: "Filen är tom.", detail: "Välj en annan fil." };
+  if (fault === "size") return oversized(step?.max_file_size_bytes ?? 0, step?.input_format);
   return null;
 }
+
+/** An upload field's name: the flow author's words for it, else a neutral one, which names the step where several have none. */
+export function uploadFieldLabel(step: RunContractStepInput, steps: readonly RunContractStepInput[]): string {
+  const own = step.label?.trim();
+  if (own) return own;
+  const one = step.max_files === 1;
+  const name = isAudioInput(step) ? (one ? "Ljudfil" : "Ljudfiler") : one ? "Fil" : "Filer";
+  const unnamed = steps.filter((other) => !other.label?.trim()).length;
+  return unnamed > 1 && step.step_order != null ? `${name} till steg ${step.step_order}` : name;
+}
+
+const wholeNumber = new Intl.NumberFormat("sv-SE");
+
+/**
+ * "Tar emot PDF och Word, högst 10 MB per fil, högst 5 filer.": what an upload field's own step takes, said under the
+ * field. Null for a step that says nothing of it.
+ */
+export function uploadFieldTakes(step: RunContractStepInput): string | null {
+  const one = step.max_files === 1;
+  const formats = acceptedFormats(step.accepted_mimetypes);
+  const size = step.max_file_size_bytes ? `högst ${formatBytes(step.max_file_size_bytes)}${one ? "" : " per fil"}` : null;
+  const files = one ? "en fil" : step.max_files ? `högst ${wholeNumber.format(step.max_files)} filer` : null;
+  if (!formats && !size && !files) return null;
+  const parts = one ? [formats, files, size] : [formats ?? "filer", size, files];
+  return `Tar emot ${parts.filter(Boolean).join(", ")}.`;
+}
+
+/** How many picks an upload field says by name that it did not take; the rest are counted. */
+const REFUSALS_NAMED = 3;
+
+/** "En fil" or "3 filer", as a sentence begins. */
+const filesCount = (count: number) => (count === 1 ? "En fil" : `${wholeNumber.format(count)} filer`);
 
 /** A failed send in the product's words, with the next step. */
 function submitProblem(
@@ -189,6 +234,7 @@ function submitProblem(
   step: RunContractStepInput | null,
   inputKind: "recording" | "file" | null,
   createLabel: string,
+  severalFiles = false,
 ): Problem {
   if (error instanceof Error && error.message === ALREADY_SENT) return { title: ALREADY_SENT, sent: true };
   if (error instanceof ApiError) {
@@ -219,12 +265,20 @@ function submitProblem(
   // What the person has is still here, and, where trying again can help, the button that sends it again.
   const { message, retry } = errorAdvice(error);
   const again = retry ? `Välj ${createLabel} när du vill försöka igen.` : "";
-  return { title: message, detail: [keptNote(inputKind), again].filter(Boolean).join(" ") || undefined };
+  return { title: message, detail: [keptNote(inputKind, severalFiles), again].filter(Boolean).join(" ") || undefined };
 }
 
 /** That what is being sent is still here: after a send that failed, and while one waits for a free place. */
-export function keptNote(inputKind: "recording" | "file" | null): string {
-  return inputKind === "recording" ? "Inspelningen finns kvar på enheten." : inputKind === "file" ? "Filen finns kvar." : "";
+export function keptNote(inputKind: "recording" | "file" | null, severalFiles = false): string {
+  if (inputKind === "recording") return "Inspelningen finns kvar på enheten.";
+  return inputKind === "file" ? (severalFiles ? "Filerna finns kvar." : "Filen finns kvar.") : "";
+}
+
+/** The steps Eneo names as lacking a file they require (flow_run_required_step_input_missing, `context.step_ids`). */
+function stepsMissingInput(error: unknown): string[] {
+  if (!(error instanceof ApiError) || error.code !== "flow_run_required_step_input_missing" || !isRecord(error.body)) return [];
+  const ids = isRecord(error.body.context) ? error.body.context.step_ids : null;
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
 }
 
 interface SessionSnapshot {
@@ -248,6 +302,12 @@ interface SessionSnapshot {
   awaitingDevice: boolean;
   /** The file chosen in Ladda upp. */
   file: ChosenFile | null;
+  /** The files chosen in each upload field (uploadFieldSteps), by step id; a field with none has no entry. */
+  stepFiles: Record<string, readonly ChosenFile[]>;
+  /** What a field's last pick was answered, by step id: the files it did not take, and why. */
+  stepProblems: Record<string, string>;
+  /** Upload fields that block sending, by step id, as found when the document was asked for: a required one empty. */
+  missingFiles: string[];
   /** Its length is still being read; it cannot be sent yet. */
   fileChecking: boolean;
   /** Strömma's live text for the recording, when there is one. */
@@ -266,7 +326,7 @@ export function availableModes(
 ): InputMode[] {
   const step = selectRuntimeInputStep(contract);
   if (!step || !isRuntimeFileInput(step.input_format)) return [];
-  if (step.input_format?.toLowerCase() !== "audio") return ["ladda-upp"];
+  if (!isAudioInput(step)) return ["ladda-upp"];
   const modes: InputMode[] = [];
   if (canRecord && liveClient && contract?.transcription?.live.available) modes.push("stromma");
   if (canRecord) modes.push("spela-in");
@@ -283,7 +343,7 @@ export function missingModesNote(
   { canRecord, liveClient }: { canRecord: boolean; liveClient: boolean },
 ): string | null {
   const step = selectRuntimeInputStep(contract);
-  if (step?.input_format?.toLowerCase() !== "audio") return null;
+  if (!isAudioInput(step)) return null;
   if (!canRecord) return "Inspelning fungerar inte här. Öppna sidan via en säker adress (https) i en uppdaterad webbläsare, eller ladda upp en fil i stället.";
   const live = contract?.transcription?.live;
   if ((live?.available && !liveClient) || live?.reason === "model_unavailable") {
@@ -387,7 +447,7 @@ export function captureLimits(contract: RunContract | null, step: RunContractSte
   return {
     maxBytes: step?.max_file_size_bytes,
     maxDurationMs: ms(step?.max_duration_seconds),
-    maxFiles: step?.max_files,
+    maxFiles: step?.max_files ?? undefined,
     partMs: whole ? ms(step?.recording_part_seconds) : undefined,
     maxRecordingMs: ms(whole),
   };
@@ -584,6 +644,10 @@ export class FlowSession {
   // The file shown: the latest pick, while its length is read, else the last one that fitted (`accepted`).
   private file: ChosenFile | null = null;
   private accepted: ChosenFile | null = null;
+  // The upload fields' files, what each field's last pick was answered, and the required fields a send found empty.
+  private stepFiles: Record<string, readonly ChosenFile[]> = {};
+  private stepProblems: Record<string, string> = {};
+  private missingFiles: string[] = [];
   private invalid: string[] = [];
   private problem: Problem | null = null;
   private handlers: SessionHandlers | null = null;
@@ -672,6 +736,12 @@ export class FlowSession {
       null;
     // No contract yet (still loading): nothing to fit, and a restored draft waits for it.
     if (contract) this.details = fittingDetails(contract.form_fields ?? [], this.details);
+    // A field the newer flow no longer has takes its files with it; what the others hold, Eneo judges when they are sent.
+    const fields = new Set(this.fieldSteps().map((step) => step.step_id));
+    if (contract && Object.keys(this.stepFiles).some((id) => !fields.has(id))) {
+      this.stepFiles = Object.fromEntries(Object.entries(this.stepFiles).filter(([id]) => fields.has(id)));
+    }
+    if (contract) this.missingFiles = this.missingFiles.filter((id) => fields.has(id));
     // A count already there that the names did not give (the flow's default, a restored draft) is the person's.
     const own = this.ownCountField();
     if (own && filledValue(this.details[own]) && this.details[own] !== this.namesCount()) this.countFollowsNames = false;
@@ -796,6 +866,8 @@ export class FlowSession {
    * Its length is checked once the browser has read it; too long, it gives back the last file that fitted.
    */
   chooseFile(file: File): void {
+    // A flow without audio takes its files in its upload fields (addFiles), its primary step's too.
+    if (!isAudioInput(this.inputStep())) return;
     this.problem = fileProblem(file, this.inputStep());
     if (!this.problem) {
       const type = uploadType(file, this.inputStep()?.accepted_mimetypes);
@@ -818,6 +890,70 @@ export class FlowSession {
         });
       if (!check) this.accepted = chosen;
     }
+    this.emit();
+  }
+
+  /**
+   * An upload field's pick or drop: each file is checked against the field's own step, and those that fit join its files,
+   * up to the most the step and the whole run take. A field that takes one file takes the pick in the earlier one's
+   * place. What was not taken is said under the field, by name; a length is Eneo's to judge.
+   */
+  addFiles(stepId: string, files: readonly File[]): void {
+    const step = this.fieldSteps().find((field) => field.step_id === stepId);
+    if (!step || files.length === 0) return;
+    const one = step.max_files === 1;
+    const held = this.stepFiles[stepId] ?? [];
+    const kept = one ? [] : held;
+    const ownRoom = (step.max_files ?? Infinity) - kept.length;
+    // The run's most, across every step: what the other fields hold, the chosen audio file and a recording's parts count.
+    const runRoom = (this.contract?.aggregate_max_files ?? Infinity) - (this.filesHeld() - held.length) - kept.length;
+    const room = Math.max(0, Math.min(ownRoom, runRoom));
+    const added: ChosenFile[] = [];
+    const refused: string[] = [];
+    let over = 0;
+    for (const file of files) {
+      const fault = fileFault(file, step);
+      if (fault) {
+        const why =
+          fault === "type" ? "filtypen stöds inte" : fault === "empty" ? "filen är tom" : `den är större än ${formatBytes(step.max_file_size_bytes ?? 0)}`;
+        refused.push(`”${file.name}” lades inte till: ${why}.`);
+      } else if (added.length >= room) {
+        over += 1;
+      } else {
+        const type = uploadType(file, step.accepted_mimetypes);
+        added.push({ blob: type === file.type ? file : file.slice(0, file.size, type), filename: file.name, durationMs: null });
+      }
+    }
+    const said = refused.slice(0, REFUSALS_NAMED);
+    if (refused.length > REFUSALS_NAMED) said.push(`${filesCount(refused.length - REFUSALS_NAMED)} till lades inte heller till.`);
+    if (over > 0) {
+      const most =
+        ownRoom <= runRoom
+          ? one
+            ? "Fältet tar bara en fil."
+            : `Fältet tar högst ${wholeNumber.format(step.max_files ?? 0)} filer.`
+          : `Flödet tar högst ${wholeNumber.format(this.contract?.aggregate_max_files ?? 0)} filer sammanlagt.`;
+      said.push(`${most} ${filesCount(over)} lades inte till.`);
+    }
+    if (added.length > 0) {
+      this.stepFiles = { ...this.stepFiles, [stepId]: [...kept, ...added] };
+      this.missingFiles = this.missingFiles.filter((id) => id !== stepId);
+    }
+    const { [stepId]: _answered, ...others } = this.stepProblems;
+    this.stepProblems = said.length > 0 ? { ...others, [stepId]: said.join(" ") } : others;
+    this.emit();
+  }
+
+  /** "Ta bort" on one of an upload field's files; the field's other files and the details stay. */
+  removeFile(stepId: string, file: ChosenFile): void {
+    const held = this.stepFiles[stepId] ?? [];
+    if (!held.includes(file)) return;
+    const { [stepId]: _held, ...others } = this.stepFiles;
+    const rest = held.filter((other) => other !== file);
+    this.stepFiles = rest.length > 0 ? { ...others, [stepId]: rest } : others;
+    // What the last pick was answered is about files that are no longer the question.
+    const { [stepId]: _answered, ...problems } = this.stepProblems;
+    this.stepProblems = problems;
     this.emit();
   }
 
@@ -888,9 +1024,12 @@ export class FlowSession {
           : null;
     // Without audio or a file, only Ladda upp in setup sends, and only for a flow whose file is optional
     // (Eneo reads required: false): a send from the unsent list while a recording starts never goes empty.
-    const withoutFile = phase === "setup" && mode === "ladda-upp" && this.inputStep()?.required === false;
+    // A flow without audio gives its files in its upload fields, where a required one left empty is found below.
+    const primary = this.inputStep();
+    const withoutFile = phase === "setup" && mode === "ladda-upp" && (!isAudioInput(primary) || primary?.required === false);
     if (!input && this.modes.length > 0 && !withoutFile) return false;
     const fields = this.contract?.form_fields ?? [];
+    const fieldSteps = this.fieldSteps();
     // A run request Eneo may already have answered is sent again as it was, with its own details.
     // The store says whether there is one: an earlier send here may have kept one since.
     const generation = this.generation;
@@ -900,9 +1039,20 @@ export class FlowSession {
     this.invalid = repeated
       ? []
       : fields.filter((field) => this.detailWrong(field.name, field.required)).map((field) => field.name);
+    // An upload field is required as the primary step is: unless Eneo says it is not (required: false).
+    this.missingFiles = repeated
+      ? []
+      : fieldSteps.filter((step) => step.required !== false && !this.stepFiles[step.step_id]?.length).map((step) => step.step_id);
     this.problem = null;
     this.emit();
-    if (this.invalid.length > 0 || !this.handlers) return false;
+    if (this.invalid.length > 0 || this.missingFiles.length > 0 || !this.handlers) return false;
+    // The request as stored went with its own files; a new one takes each field's, in the flow's order.
+    const stepFiles = repeated
+      ? []
+      : fieldSteps.flatMap((step) => {
+          const files = this.stepFiles[step.step_id] ?? [];
+          return files.length > 0 ? [{ stepId: step.step_id, files }] : [];
+        });
     this.write(lastFlowKey(this.options.ownerId), this.options.flowId);
     // Kept before anything is sent, with the details and speaker choices it goes with, so a reload while the answer is
     // out presses again as the same send of the same request (a confirmed send cleared them). A tab that cannot store
@@ -914,6 +1064,7 @@ export class FlowSession {
     try {
       await this.handlers.submit({
         input,
+        stepFiles,
         payload: detailsPayload(fields, this.details),
         speakerLabels: this.snapshot.speakerLabels ?? undefined,
         maxSpeakers,
@@ -923,8 +1074,18 @@ export class FlowSession {
       // The input and the details stay for the next try; a recording as the send left it, sealed.
       if (input?.kind === "recording") this.ready = (await this.stored(input.recording.id)) ?? this.ready;
       const createLabel = createActionLabel(makesText(this.contract?.final_output));
+      // An upload field's file that was refused is answered with that field's own limits, and the field is named.
+      const field = fieldSteps.find((step) => step.step_id === uploadStepOf(error)) ?? null;
+      const chosen = stepFiles.reduce((sum, { files }) => sum + files.length, 0) + (input?.kind === "file" ? 1 : 0);
+      const kind = field ? "file" : (input?.kind ?? (chosen > 0 ? "file" : null));
+      const answer = submitProblem(error, field ?? primary, kind, createLabel, chosen > 1);
       // This send's own answer: the newer contract read below may take it away again (setContract).
-      const problem = (this.problem = submitProblem(error, this.inputStep(), input?.kind ?? null, createLabel));
+      const problem = (this.problem = field
+        ? { ...answer, detail: [`Det gäller fältet ${uploadFieldLabel(field, fieldSteps)}.`, answer.detail].filter(Boolean).join(" ") }
+        : answer);
+      // Eneo names the steps that lack a file they require: their fields say so, as when the form finds it first.
+      const lacking = stepsMissingInput(error);
+      this.missingFiles = fieldSteps.filter((step) => lacking.includes(step.step_id)).map((step) => step.step_id);
       if (error instanceof ApiError && error.code === "flow_run_stale_version") {
         // The newer version's contract decides which details still fit.
         await this.handlers.reloadFlow?.().catch(() => undefined);
@@ -941,6 +1102,8 @@ export class FlowSession {
       this.closeLive();
     }
     if (input?.kind === "file") this.file = this.accepted = null;
+    this.stepFiles = {};
+    this.stepProblems = {};
     // The names each list field was sent with: the flow's next setup offers them in one press (ParticipantsInput).
     for (const field of fields.filter((f) => f.type === "list")) {
       keepLastNames(this.options.storage, this.options.ownerId, this.options.flowId, field.name, participantsOf(this.details[field.name]));
@@ -1092,6 +1255,17 @@ export class FlowSession {
 
   private inputStep() {
     return selectRuntimeInputStep(this.contract);
+  }
+
+  /** The flow's upload fields (uploadFieldSteps), in the flow's order. */
+  private fieldSteps() {
+    return uploadFieldSteps(this.contract);
+  }
+
+  /** The files the page holds for a run, all steps together: the fields', and the chosen audio file or the recording's parts. */
+  private filesHeld(): number {
+    const inFields = Object.values(this.stepFiles).reduce((sum, files) => sum + files.length, 0);
+    return inFields + (this.ready ? this.ready.parts.length : this.file ? 1 : 0);
   }
 
   private limits(): CaptureLimits {
@@ -1273,6 +1447,9 @@ export class FlowSession {
       recording: capturing ? capture.recording : this.ready,
       awaitingDevice: capture.awaitingDevice && this.ready === capture.recording,
       file: this.file,
+      stepFiles: this.stepFiles,
+      stepProblems: this.stepProblems,
+      missingFiles: this.missingFiles,
       // The latest pick while its length is read: the file shown is not yet the last one that fitted.
       fileChecking: this.file !== null && this.file !== this.accepted,
       live: this.live,

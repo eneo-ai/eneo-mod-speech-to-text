@@ -226,8 +226,9 @@ function FlowDetail({ flowId }: { flowId: string }) {
     runView.current = new AbortController();
   };
   // The files Eneo holds from a send the person cancelled: the next send of the same file asks for the run from them, as
-  // the same request under the same key, instead of uploading again. Forgotten when a send fails any other way.
-  const uploadedFiles = useRef(new WeakMap<Blob, string>());
+  // the same request under the same key, instead of uploading again. Forgotten when a send fails any other way. A file's
+  // id belongs to the step it was uploaded for, so it is kept with that step and used for no other.
+  const uploadedFiles = useRef(new WeakMap<Blob, { stepId: string; fileId: string }>());
 
   const user = useAuthenticatedUser();
   // The input side (mode, details, recording, file) has one owner: the session.
@@ -376,7 +377,7 @@ function FlowDetail({ flowId }: { flowId: string }) {
   }
 
   /** Uploads the input and starts the run; throws, with the page back in its input state, when it could not. */
-  async function sendInput({ input: runInput, payload, speakerLabels, maxSpeakers, submissionId }: SubmitRequest) {
+  async function sendInput({ input: runInput, stepFiles, payload, speakerLabels, maxSpeakers, submissionId }: SubmitRequest) {
     if (!contract) throw new Error("Flödet har inte laddats klart.");
     setRunError(null);
     setStartedWith({ runId: null, input: payload });
@@ -385,11 +386,27 @@ function FlowDetail({ flowId }: { flowId: string }) {
     const abortController = new AbortController();
     submitAbortRef.current = abortController;
 
+    const uploadedTo = (stepId: string | null, blob: Blob) => {
+      const kept = uploadedFiles.current.get(blob);
+      return kept?.stepId === stepId ? kept.fileId : undefined;
+    };
+    // The chosen files in the send, every step's: the sending view says "filerna" for several.
+    const chosen = stepFiles.reduce((sum, step) => sum + step.files.length, 0) + (runInput?.kind === "file" ? 1 : 0);
     try {
+      const stepId = selectRuntimeInputStep(contract)?.step_id ?? null;
       const params = {
         flowId,
         contract,
-        stepId: selectRuntimeInputStep(contract)?.step_id ?? null,
+        stepId,
+        // Each upload field's files go to its own step, after the primary step's.
+        stepFiles: stepFiles.map((step) => ({
+          stepId: step.stepId,
+          files: step.files.map(({ blob, filename }) => ({ blob, filename, fileId: uploadedTo(step.stepId, blob) })),
+        })),
+        onStepFileUploaded: (toStep: string, index: number, fileId: string) => {
+          const file = stepFiles.find((step) => step.stepId === toStep)?.files[index];
+          if (file) uploadedFiles.current.set(file.blob, { stepId: toStep, fileId });
+        },
         inputPayload: payload,
         speakerLabels,
         maxSpeakers,
@@ -397,11 +414,12 @@ function FlowDetail({ flowId }: { flowId: string }) {
         online: onlineStatus,
         signal: abortController.signal,
         onProgress: (progress: SubmitProgress) =>
-          setSubmission({ kind: "uploading", ...progress, recording: runInput?.kind === "recording", wait: null }),
+          setSubmission({ kind: "uploading", ...progress, recording: runInput?.kind === "recording", files: chosen, wait: null }),
         onStarting: () =>
           setSubmission({
             kind: "starting",
             wait: null,
+            files: chosen,
             recording: runInput?.kind === "recording" ? { id: runInput.recording.id, files: filesIn(runInput.recording) } : null,
           }),
         onWait: (wait: RetryWait | null) =>
@@ -412,8 +430,8 @@ function FlowDetail({ flowId }: { flowId: string }) {
           ? await submitRecording(await recordingStore(), runInput.recording.id, params)
           : await submitRun({
               ...params,
-              files: runInput ? [{ blob: runInput.blob, filename: runInput.filename, fileId: uploadedFiles.current.get(runInput.blob) }] : [],
-              onUploaded: (_index, fileId) => void (runInput?.kind === "file" && uploadedFiles.current.set(runInput.blob, fileId)),
+              files: runInput ? [{ blob: runInput.blob, filename: runInput.filename, fileId: uploadedTo(stepId, runInput.blob) }] : [],
+              onUploaded: (_index, fileId) => void (runInput?.kind === "file" && stepId && uploadedFiles.current.set(runInput.blob, { stepId, fileId })),
             });
       submitAbortRef.current = null;
       setSubmission({ kind: "idle" });

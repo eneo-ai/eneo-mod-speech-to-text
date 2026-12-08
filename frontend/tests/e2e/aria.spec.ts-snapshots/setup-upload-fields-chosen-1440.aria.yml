@@ -1,0 +1,35 @@
+- main:
+  - heading "Utredning till sammanställning" [level=1]
+  - paragraph: Sammanställer en utredning ur dess underlag.
+  - region "Filerna":
+    - status
+    - status
+    - heading "Ladda upp" [level=2]
+    - text: Underlag Valfritt Alla typer av utredningsunderlag förutom ASI. Tar emot Word, PDF och text, högst 50 MB per fil, högst 1 000 filer.
+    - button "Underlag"
+    - text: Dra fler filer hit eller klicka för att lägga till.
+    - status
+    - 'list "Valda filer: Underlag"':
+      - listitem:
+        - text: utredning-2026-09-24.pdf 15 B
+        - button "Ta bort utredning-2026-09-24.pdf":
+          - status
+      - listitem:
+        - text: samtal-med-skolan.pdf 15 B
+        - button "Ta bort samtal-med-skolan.pdf":
+          - status
+    - text: ASI Valfritt Ladda upp ASIn (en eller flera filer). Tar emot Word, PDF och text, högst 50 MB per fil, högst 1 000 filer.
+    - button "ASI"
+    - text: Dra fler filer hit eller klicka för att lägga till.
+    - status
+    - 'list "Valda filer: ASI"':
+      - listitem:
+        - text: asi-intervju.pdf 15 B
+        - button "Ta bort asi-intervju.pdf":
+          - status
+    - text: Ärende Valfritt
+    - textbox "Ärende Valfritt"
+    - button "Skapa dokument":
+      - text: ""
+      - status
+    - status
