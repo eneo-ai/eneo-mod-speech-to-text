@@ -10,6 +10,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { FileName } from "@/components/flow/ResultFiles";
+import { uploadFieldControl } from "@/components/flow/upload-field-controls";
 import type { RunContractStepInput } from "@/lib/api";
 import { fileAccept, uploadFieldLabel, uploadFieldTakes, type ChosenFile } from "@/lib/flow-session";
 import { formatBytes } from "@/lib/format";
@@ -20,20 +21,6 @@ import styles from "@/components/flow/UploadFields.module.css";
 const DRAGGABLE = "(min-width: 768px) and (pointer: fine)";
 // The design system's field keeps no files here (the list under it shows them), so its value never changes.
 const NONE_HELD: File[] = [];
-
-/** An upload field's file chooser by its step, which carries the step's id. */
-const chooserOf = (stepId: string) =>
-  [...document.querySelectorAll<HTMLInputElement>("[data-upload-field]")].find((input) => input.dataset.uploadField === stepId) ?? null;
-
-/** The control that opens an upload field's chooser, so a problem can move focus to it: the field's one button. */
-export function uploadFieldControl(stepId: string): HTMLElement | null {
-  return chooserOf(stepId)?.closest(".astryx-field")?.querySelector<HTMLElement>("button") ?? null;
-}
-
-/** Opens an upload field's file chooser, as a press on the field does: for the page's primary action. */
-export function openUploadField(stepId: string): void {
-  chooserOf(stepId)?.click();
-}
 
 /** The author's help text as a sentence, so what the field takes can follow it. */
 const sentence = (text: string | undefined) => {

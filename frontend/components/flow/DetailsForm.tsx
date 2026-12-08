@@ -5,7 +5,7 @@ import { Selector } from "@astryxdesign/core/Selector";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { ParticipantsInput } from "@/components/flow/ParticipantsInput";
-import { uploadFieldControl } from "@/components/flow/UploadFields";
+import { uploadFieldControl } from "@/components/flow/upload-field-controls";
 import styles from "@/components/flow/DetailsForm.module.css";
 import type { FormField } from "@/lib/api";
 import { MAX_SPEAKER_COUNT, readSpeakerCount, type DetailValue, type FlowSession } from "@/lib/flow-session";
