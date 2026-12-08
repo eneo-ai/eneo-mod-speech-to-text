@@ -463,6 +463,13 @@
     box-shadow: none;
   }
 
+  .astryx-file-input:focus-within {
+    outline: var(--focus-outline-width) var(--focus-outline-style) var(--focus-outline-color);
+    outline-offset: calc(var(--border-width) * -1);
+    outline-width: calc(var(--focus-outline-width) + var(--border-width));
+    box-shadow: none;
+  }
+
   .astryx-dropdown-menu-item:focus-visible {
     outline: var(--focus-outline-width) var(--focus-outline-style) var(--focus-outline-color);
     outline-offset: calc(var(--focus-outline-width) * -1);
