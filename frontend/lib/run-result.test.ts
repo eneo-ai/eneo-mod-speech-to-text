@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { FlowRunError, ResultFile } from "./api";
-import { deliveryUnderWay, deliveryView, runErrorView, runOutput, runResultView } from "./run-result";
+import type { FlowRunError, FlowRunStep, ResultFile, RunContract } from "./api";
+import { deliveryUnderWay, deliveryView, failedStepFiles, inputMustChange, runOutput, runResultView } from "./run-result";
 
 const transcriptFile = (availability: string): ResultFile => ({
   file_id: "file-1",
@@ -143,116 +143,6 @@ test("the sending is under way only while it is sending or waits for its next tr
   }
 });
 
-test("a run error is described by its code, never by its message", () => {
-  const view = runErrorView(
-    runError({
-      code: "typed_io_transcription_empty",
-      message: "Step 1: the model returned no text for 'möte.webm'.",
-      step_order: 1,
-    }),
-  );
-
-  assert.match(view.summary, /Transkriberingen gav ingen text/);
-  assert.doesNotMatch(view.summary, /möte\.webm/);
-  // The message stays available as Eneo's technical detail.
-  assert.equal(view.detail, "Step 1: the model returned no text for 'möte.webm'.");
-});
-
-test("retry advice follows Eneo's retryable flag, never the code", () => {
-  const checkFirst =
-    "Titta efter vad som hann bli klart innan du försöker igen, eller kontakta den som ansvarar för Eneo i din verksamhet och uppge körnings-ID:t.";
-  // Eneo allows a new run only for flow_dispatch_failed,
-  // flow_step_attempt_start_failed and flow_provider_rate_limited.
-  for (const code of [
-    "flow_worker_stalled",
-    "flow_task_timeout",
-    "flow_provider_unavailable",
-    "flow_run_user_cancelled",
-    "typed_io_transcription_failed",
-    "flow_code_from_a_newer_eneo",
-  ]) {
-    const { summary } = runErrorView(runError({ code, retryable: false }));
-    assert.ok(summary.endsWith(checkFirst), `${code}: ${summary}`);
-    assert.doesNotMatch(summary.slice(0, -checkFirst.length), /\bigen\b/, code);
-  }
-
-  const { summary } = runErrorView(
-    runError({ code: "flow_provider_rate_limited", retryable: true }),
-  );
-  assert.ok(summary.endsWith("Det går bra att försöka igen om en stund."), summary);
-});
-
-test("an input the flow cannot use says how to change it, and retry advice still follows retryable", () => {
-  const checkFirst =
-    "Titta efter vad som hann bli klart innan du försöker igen, eller kontakta den som ansvarar för Eneo i din verksamhet och uppge körnings-ID:t.";
-  // typed_io_transcript_too_large can come after provider work (speaker
-  // mapping), so the hint must not tell the user to run the flow again.
-  const hints: Record<string, string> = {
-    typed_io_audio_exceeds_limit: "Dela upp inspelningen eller filen i kortare delar.",
-    typed_io_transcript_too_large: "Dela upp inspelningen eller filen i kortare delar.",
-    typed_io_transcription_empty: "Inspelningen kan sakna tal.",
-    typed_io_empty_extraction: "Filen behöver innehålla läsbar text.",
-  };
-  for (const [code, hint] of Object.entries(hints)) {
-    const { summary, inputMustChange } = runErrorView(runError({ code, retryable: false }));
-    assert.ok(summary.endsWith(`${hint} ${checkFirst}`), `${code}: ${summary}`);
-    assert.doesNotMatch(summary.slice(0, -checkFirst.length), /\bkör\b|\bigen\b/, code);
-    // The same audio cannot work, so the page offers no retry with it.
-    assert.equal(inputMustChange, true, code);
-  }
-  assert.equal(runErrorView(runError({ code: "flow_task_timeout" })).inputMustChange, false);
-});
-
-test("a run whose speakers could not be labelled says which of the two it was, and the same audio is offered again", () => {
-  // The text is there and only the labelling failed: Eneo marks it retryable, and the advice follows that.
-  const failed = runErrorView(runError({ code: "typed_io_speaker_identification_failed", retryable: true }));
-  assert.equal(failed.summary, "Transkriberingen blev klar, men talarna kunde inte märkas upp. Det går bra att försöka igen om en stund.");
-  // No service the flow can use: one sentence whatever the gap, and who can put it right.
-  for (const speaker_service_gap of ["not_chosen", "picked_unavailable", undefined]) {
-    const unavailable = runErrorView(runError({ code: "typed_io_speaker_service_unavailable", details: { speaker_service_gap } }));
-    assert.match(
-      unavailable.summary,
-      /^Flödet behöver märka upp talare, men tjänsten som gör det gick inte att använda\. Bara den som ansvarar för flödet kan rätta det\. /,
-    );
-    assert.equal(unavailable.inputMustChange, false, "the audio is not what has to change");
-  }
-  assert.equal(failed.inputMustChange, false);
-});
-
-test("the failed step is named from Eneo's description, else the flow graph", () => {
-  assert.equal(
-    runErrorView(
-      runError({
-        step_id: "step-2",
-        step_order: 2,
-        details: { step_description: "Sammanfatta mötet" },
-      }),
-      { 2: "Sammanfattning" },
-    ).step,
-    "Steg 2, Sammanfatta mötet",
-  );
-  assert.equal(
-    runErrorView(runError({ step_id: "step-1", step_order: 1 }), { 1: "Transkribering" }).step,
-    "Steg 1, Transkribering",
-  );
-  // Eneo's transcription limit names the step by its order only, as a real run reported it.
-  assert.equal(
-    runErrorView(runError({ code: "typed_io_audio_exceeds_limit", step_id: null, step_order: 1 }), { 1: "Transkribera ljud" }).step,
-    "Steg 1, Transkribera ljud",
-  );
-  assert.equal(runErrorView(runError({ step_order: 3 })).step, "Steg 3");
-  assert.equal(runErrorView(runError({})).step, null);
-});
-
-test("audio over the flow's limit is too long, not too large: Eneo's ceilings measure the decoded length", () => {
-  const { summary } = runErrorView(runError({ code: "typed_io_audio_exceeds_limit" }));
-  assert.match(summary, /^Inspelningen eller filen är längre än flödet klarar\./);
-  // The limit, where the contract of the run's own version gives it.
-  const limited = runErrorView(runError({ code: "typed_io_audio_exceeds_limit" }), {}, { max_duration_seconds: 5 * 3_600 });
-  assert.match(limited.summary, /^Inspelningen eller filen är längre än flödet klarar \(högst 5\u00a0h\)\./);
-  assert.match(runErrorView(runError({ code: "typed_io_input_too_large" })).summary, /större än flödet klarar/);
-});
-
 test("a finished run says what it made in its own result; one without a result is read from its version's contract", () => {
   const contract = (delivery?: "payload" | "artifact" | "outbound_http") => ({
     published_flow_version: 3,
@@ -272,4 +162,38 @@ test("a finished run says what it made in its own result; one without a result i
   assert.equal(runOutput(failed(3), contract("outbound_http")), null, "sent on: neither text nor a document");
   assert.equal(runOutput(failed(3), contract()), null, "no delivery stated");
   assert.equal(runOutput(failed(2), contract("payload")), null, "today's contract says nothing of an older version");
+});
+
+/** A flow with a document step before its audio step, and a second document step after it. */
+const withFields: RunContract = {
+  flow_id: "flow-1",
+  published_flow_version: 3,
+  steps_requiring_input: [
+    { step_id: "step-underlag", step_order: 1, input_format: "document", label: "Underlag", max_files: 20 },
+    { step_id: "step-audio", step_order: 2, input_format: "audio" },
+    { step_id: "step-journal", step_order: 3, input_format: "document", label: "Journalanteckningar", required: false, max_files: 20 },
+  ],
+};
+const given = (step_id: string, files: number): FlowRunStep =>
+  ({ id: `result-${step_id}`, step_id, status: "failed", runtime_input_file_ids: Array.from({ length: files }, (_, n) => `file-${n}`) }) as FlowRunStep;
+
+test("what a failed step was given is read from the run's own steps, and its upload field's name from the run's contract", () => {
+  const steps = [given("step-underlag", 3), given("step-audio", 1), given("step-journal", 0)];
+  assert.deepEqual(failedStepFiles(runError({ step_id: "step-underlag" }), withFields, steps), { given: 3, field: "Underlag" });
+  assert.deepEqual(failedStepFiles(runError({ step_id: "step-journal" }), withFields, steps), { given: 0, field: "Journalanteckningar" }, "a field the run left empty");
+  assert.deepEqual(failedStepFiles(runError({ step_id: "step-audio" }), withFields, steps), { given: 1, field: null }, "the audio step is no upload field");
+  assert.deepEqual(failedStepFiles(runError({ step_id: "step-underlag" }), null, steps), { given: 3, field: null }, "a contract that is not the run's names no field");
+  assert.equal(failedStepFiles(runError({ step_id: "step-summary" }), withFields, steps), null, "a step the run's steps do not list");
+  assert.equal(failedStepFiles(runError({ step_id: "step-underlag" }), withFields, []), null, "steps that could not be read say nothing: not that the field was empty");
+  assert.equal(failedStepFiles(runError({ step_id: null }), withFields, steps), null);
+});
+
+test("the input has to change for the codes that say the flow could not use it, and for no other", () => {
+  for (const code of ["typed_io_transcription_empty", "typed_io_empty_extraction", "typed_io_audio_exceeds_limit", "typed_io_transcript_too_large", "typed_io_input_too_large", "typed_io_input_exceeds_model_window"]) {
+    assert.equal(inputMustChange(runError({ code })), true, code);
+  }
+  for (const code of ["flow_step_timeout", "flow_step_failed", "flow_provider_unavailable", "typed_io_transcription_failed", "toString", "constructor"]) {
+    assert.equal(inputMustChange(runError({ code })), false, code);
+  }
+  assert.equal(inputMustChange(null), false, "a cancelled run has no error");
 });

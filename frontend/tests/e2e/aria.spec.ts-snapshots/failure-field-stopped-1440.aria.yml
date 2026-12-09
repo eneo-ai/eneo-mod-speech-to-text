@@ -1,0 +1,30 @@
+- main:
+  - paragraph: Möte med bilagor till protokoll
+  - paragraph: Skriver ett protokoll ur mötets ljud och dess bilagor.
+  - status
+  - heading "Dokumentet kunde inte skapas" [level=1]
+  - paragraph: /Startad i dag \d+:\d+/
+  - note: Steg 1, Läs bilagorna Körningen tog för lång tid eller slutade svara och avbröts. Steget hann läsa 2 av 3 filer, och börjar om från den första när det körs igen. Det går bra att försöka igen om en stund.
+  - button "Försök igen":
+    - text: ""
+    - status
+  - paragraph: Försök igen fortsätter där körningen stannade. Det som redan blev klart görs inte om.
+  - button "Spara ljudfil":
+    - text: ""
+    - status
+  - region "Stegen":
+    - heading "Stegen" [level=2]
+    - list "Flödets steg":
+      - listitem: Läs bilagorna Misslyckades
+      - listitem: Transkribera Kördes inte
+      - listitem: Skriv protokollet Kördes inte
+  - separator
+  - region "Behöver du hjälp?":
+    - heading "Behöver du hjälp?" [level=2]
+    - paragraph: Kontakta den som ansvarar för Eneo i din verksamhet och uppge körnings-ID:t.
+    - text: Körnings-ID
+    - code: ecf2668c-5cf2-41cc-8d17-c2d0f71a1a98
+    - button "Kopiera körnings-ID":
+      - text: ""
+      - status
+    - button "Visa teknisk information"

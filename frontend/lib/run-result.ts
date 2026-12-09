@@ -1,8 +1,10 @@
-import type { FlowGraph, FlowRunError, FlowRunResult, FlowRunStep, LiveFallbackReason, ResultDelivery, RunContract, RunContractStepInput } from "./api";
-import { REVIEW_EXPIRED, REVIEW_REJECTED } from "./errors";
+import type { FlowGraph, FlowRunError, FlowRunResult, FlowRunStep, LiveFallbackReason, ResultDelivery, RunContract } from "./api";
 import { makesText } from "./flow-output";
-import { formatDuration, formatTimeOfDay } from "./format";
+import { uploadFieldLabel } from "./flow-session";
+import { formatTimeOfDay } from "./format";
+import { runInputFiles } from "./run-files";
 import { ofContractVersion } from "./run-progress";
+import { uploadFieldSteps } from "./upload";
 
 interface RunResultView {
   /** Markdown att visa, eller null när resultatet inte är text. */
@@ -127,100 +129,49 @@ export function resultFileIds(result: FlowRunResult | null | undefined): string[
   return [];
 }
 
-const CANCELLED = "Körningen avbröts innan den blev klar.";
-const TOO_LARGE = "Inspelningen eller filen är större än flödet klarar.";
-// Eneo's audio ceilings (a duration, or the decoded bytes it stands for) both measure how long the audio is.
-const TOO_LONG = "Inspelningen eller filen är längre än flödet klarar.";
-const SERVICE_UNAVAILABLE = "Tjänsten svarade inte eller var överbelastad.";
-const STOPPED = "Körningen tog för lång tid eller slutade svara och avbröts.";
+/**
+ * The codes of a failure where the flow could not use what it was given, so the same audio or files cannot help and the
+ * way on is new input. What each says is the failed run's own text (run-failure.ts), which has one for every code here.
+ */
+const INPUT_CODES = [
+  "typed_io_transcription_empty",
+  "typed_io_empty_extraction",
+  "typed_io_audio_exceeds_limit",
+  "typed_io_transcript_too_large",
+  "typed_io_input_too_large",
+  "typed_io_input_exceeds_model_window",
+] as const;
+export type InputCode = (typeof INPUT_CODES)[number];
 
-// Vad som hände, för Eneos slutfelskoder som användaren av modulen kan förstå.
-// Råd om att köra igen står inte här: det följer bara `retryable`.
-const RUN_ERROR_EXPLANATIONS: Record<string, string> = {
-  flow_run_cancelled: CANCELLED,
-  flow_run_user_cancelled: CANCELLED,
-  flow_review_rejected: REVIEW_REJECTED,
-  flow_review_expired: REVIEW_EXPIRED,
-  flow_run_abandoned:
-    "Körningen väntade för länge på att fortsätta och avslutades.",
-  typed_io_transcription_failed: "Transkriberingen av ljudet misslyckades.",
-  typed_io_transcription_empty: "Transkriberingen gav ingen text.",
-  // The text is there and only the labelling failed; whether running again can help is Eneo's `retryable`.
-  typed_io_speaker_identification_failed: "Transkriberingen blev klar, men talarna kunde inte märkas upp.",
-  // One sentence whichever service is missing (`details.speaker_service_gap`): the way on is the same.
-  typed_io_speaker_service_unavailable:
-    "Flödet behöver märka upp talare, men tjänsten som gör det gick inte att använda. Bara den som ansvarar för flödet kan rätta det.",
-  typed_io_empty_extraction: "Ingen text kunde läsas ur filen.",
-  typed_io_audio_exceeds_limit: TOO_LONG,
-  typed_io_transcript_too_large: TOO_LARGE,
-  typed_io_input_too_large: TOO_LARGE,
-  typed_io_input_exceeds_model_window: TOO_LARGE,
-  flow_provider_rate_limited: SERVICE_UNAVAILABLE,
-  flow_provider_unavailable: SERVICE_UNAVAILABLE,
-  typed_io_transcription_model_unavailable: SERVICE_UNAVAILABLE,
-  flow_worker_stalled: STOPPED,
-  flow_task_timeout: STOPPED,
-  flow_step_timeout: STOPPED,
-  flow_llm_request_timeout: STOPPED,
-};
+/** Whether a run's error says the input itself has to change. */
+export const inputMustChange = (error: Pick<FlowRunError, "code"> | null | undefined): boolean =>
+  !!error && (INPUT_CODES as readonly string[]).includes(error.code);
 
-// Hur indata kan ändras när flödet inte kunde använda den. Det säger inget om
-// att köra igen: arbete kan redan ha gjorts, så det rådet följer `retryable`.
-const SHORTER_PARTS = "Dela upp inspelningen eller filen i kortare delar.";
-const INPUT_HINTS: Record<string, string> = {
-  typed_io_transcription_empty: "Inspelningen kan sakna tal.",
-  typed_io_empty_extraction: "Filen behöver innehålla läsbar text.",
-  typed_io_audio_exceeds_limit: SHORTER_PARTS,
-  typed_io_transcript_too_large: SHORTER_PARTS,
-  typed_io_input_too_large: SHORTER_PARTS,
-  typed_io_input_exceeds_model_window: SHORTER_PARTS,
-};
-
-// Eneo sätter `retryable` bara när inget arbete hann tas emot och inget
-// hände utanför Eneo; annars kan en ny körning göra om arbete som redan gjorts.
-const RETRY_ADVICE = "Det går bra att försöka igen om en stund.";
-const CHECK_FIRST_ADVICE =
-  "Titta efter vad som hann bli klart innan du försöker igen, eller kontakta den som ansvarar för Eneo i din verksamhet och uppge körnings-ID:t.";
-
-export interface RunErrorView {
-  /** Vad som hände och ev. hur indata kan ändras, valt utifrån `code`; råd om att köra igen utifrån `retryable`. */
-  summary: string;
-  /** "Steg 2, Sammanfattning" när felet hör till ett steg. */
-  step: string | null;
-  /** Eneos tekniska beskrivning. Visas som detalj, tolkas aldrig. */
-  detail: string;
-  /** Flödet kunde inte använda indata, så en ny körning med samma ljud hjälper inte. */
-  inputMustChange: boolean;
+/**
+ * The files the step a run failed at was given: how many, and the name of the upload field they were chosen in (null
+ * for the audio step, and for a contract that is not the run's).
+ */
+export interface FailedStepFiles {
+  given: number;
+  field: string | null;
 }
 
 /**
- * Vad resultatvyn visar för Eneos typade slutfel (`run.error`); stegens namn efter deras ordning. `input` is the
- * audio step of the run's own version of the contract, whose limit a run that was too long is told.
+ * What the step a run failed at was given, read from the run's own steps (Eneo lists every step of a run, also one that
+ * never ran, with the files it was started with) and the run's version of the contract. Null when the error names no
+ * step, or the run's steps do not list it: nothing is then said of its files.
  */
-export function runErrorView(
-  error: FlowRunError,
-  stepLabels: Record<number, string> = {},
-  input: Pick<RunContractStepInput, "max_duration_seconds"> | null = null,
-): RunErrorView {
-  const limit = input?.max_duration_seconds;
-  const explanation =
-    error.code === "typed_io_audio_exceeds_limit" && limit
-      ? `${TOO_LONG.slice(0, -1)} (högst ${formatDuration(limit * 1_000)}).`
-      : (RUN_ERROR_EXPLANATIONS[error.code] ?? "Körningen kunde inte slutföras.");
-  const summary = [
-    explanation,
-    INPUT_HINTS[error.code],
-    error.retryable ? RETRY_ADVICE : CHECK_FIRST_ADVICE,
-  ]
-    .filter(Boolean)
-    .join(" ");
-  const stepName =
-    error.details?.step_description ??
-    (error.step_order ? stepLabels[error.step_order] : undefined);
-  const step = error.step_order
-    ? [`Steg ${error.step_order}`, stepName].filter(Boolean).join(", ")
-    : null;
-  return { summary, step, detail: error.message, inputMustChange: error.code in INPUT_HINTS };
+export function failedStepFiles(
+  error: Pick<FlowRunError, "step_id"> | null | undefined,
+  contract: RunContract | null,
+  steps: readonly FlowRunStep[],
+): FailedStepFiles | null {
+  const stepId = error?.step_id;
+  if (!stepId || !steps.some((step) => step.step_id === stepId)) return null;
+  const given = runInputFiles(steps).find(({ step }) => step.step_id === stepId)?.fileIds.length ?? 0;
+  const fields = uploadFieldSteps(contract);
+  const field = fields.find((step) => step.step_id === stepId);
+  return { given, field: field ? uploadFieldLabel(field, fields) : null };
 }
 
 // Eneo's own words for each reason (web-next's run page), so a person reads the same in both.
