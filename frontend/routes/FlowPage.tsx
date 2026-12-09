@@ -61,7 +61,7 @@ import {
   runSteps,
   runLabelsSpeakers,
 } from "@/lib/run-progress";
-import { deliveryUnderWay, failedStepFiles, failureInputWords, goingLiveFallbackNotice, runErrorView } from "@/lib/run-result";
+import { deliveryUnderWay, failedStepFiles, goingLiveFallbackNotice, inputMustChange } from "@/lib/run-result";
 import {
   retryFailedRun,
   startAgain,
@@ -961,19 +961,20 @@ function FlowDetail({ flowId }: { flowId: string }) {
     const runContract = ofContractVersion(run.run, contract) ? contract : null;
     // What the step the run failed at was given: an upload field's files are then what the failure is about, not the audio.
     const failedFiles = failedStepFiles(run.run.error, runContract, run.steps);
-    const failure = run.run.error ? runErrorView(run.run.error, stepLabels, runContract ? inputStep : null, failedFiles) : null;
+    const error = run.run.error;
     // The same audio and files cannot help when the input itself has to change.
-    const sameInputHelps = !failure?.inputMustChange;
+    const sameInputHelps = !inputMustChange(error);
     const cancelled = runOutcome(run.run.status) === "cancelled";
     const startAgainOffered = sameInputHelps && startAgainRequest(run.run, run.steps, contract) !== null;
     return flowPage(
       <WithRunViews>
-        {({ RunFailure }) => (
+        {({ RunFailure, runErrorView, failureInputWords }) => (
           <RunFailure
             flowId={flowId}
             flowName={published.name}
             run={run.run}
-            failure={failure}
+            // What the failure says comes with the views: a page that records or uploads never reads it.
+            failure={error ? runErrorView(error, stepLabels, runContract ? inputStep : null, failedFiles) : null}
             steps={steps}
             stepResults={run.steps}
             files={files}
