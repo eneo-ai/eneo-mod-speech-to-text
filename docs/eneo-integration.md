@@ -26,6 +26,12 @@ Appen bygger körningen från Eneos publicerade flödeskontrakt:
 
 Det som bara en inspelning säger om sina filer (`streamed`, `live_transcript_id` och `single_recording`) står i ljudstegets post och aldrig i ett uppladdningsfälts. "Starta en ny körning" skickar varje stegs filer från den tidigare körningen igen. Tar något steg inte längre emot dem, eller kräver ett steg filer som körningen aldrig fick, ber sidan om en ny inspelning eller nya filer i stället (`startAgainRequest` i `frontend/lib/submit-run.ts`).
 
+Ett flöde kan i Eneo ha en egen tid för uppladdade filer, kortare än körningens. När tiden har gått tar Eneo bort filerna men behåller körningen och det den skapade, och stegen som fick filerna har `runtime_input_files_removed_at`. Sidan gör då så här:
+
+- "Starta en ny körning" visas inte om någon av körningens filer är borttagen, så att en ny körning aldrig läser bara en del av underlaget.
+- "Försök igen" fungerar när stegen som är kvar inte läser de borttagna filerna. Annars svarar Eneo `flow_run_input_files_removed`, och sidan ber om en ny inspelning eller nya filer.
+- Transkriberingen går att läsa och rätta, men inte att lyssna på.
+
 Ett steg kan vara inställt i Eneos flödesbyggare på att läsa varje uppladdad fil för sig, med ett modellanrop per fil. Körningskontraktet säger inte vilka steg som gör det, så modulen visar steget som vilket uppladdningsfält som helst. Tre saker skiljer ett sådant fält för den som bygger flödet:
 
 - Sätt `max_files` lågt. Fältet säger gränsen under sitt namn ("högst 3 filer") och tar inte emot fler; hur många filer som inte lades till står under fältet.

@@ -25,12 +25,12 @@ import {
   type RunContract,
   type UploadHandle,
 } from "./api";
-import { friendlyError, TOO_MANY_RUNS } from "./errors";
+import { friendlyError, INPUT_GONE, TOO_MANY_RUNS } from "./errors";
 import { filledValue, labelsSpeakers, oneRecordingLimitSeconds, speakerLabelsFor } from "./flow-session";
 import type { OnlineStatus } from "./online-status";
 import { formatBytes, formatDuration } from "./format";
 import { ALREADY_SENT, IN_USE_ELSEWHERE, NOT_ON_DEVICE, type RecordingStore, type RunRequest } from "./recording-store";
-import { runInputFiles } from "./run-files";
+import { inputFilesRemoved, runInputFiles } from "./run-files";
 import { markUploadStep, selectRuntimeInputStep, uploadSteps } from "./upload";
 
 const MAX_RETRY_DELAY_MS = 60_000;
@@ -556,17 +556,20 @@ const RETRY_REFUSALS: Record<string, [message: string, startAgain: boolean]> = {
 
 type RetryOutcome =
   | { kind: "started"; run: FlowRunPublic }
-  | { kind: "refused"; message: string; startAgain: boolean };
+  | { kind: "refused"; message: string; startAgain: boolean; chooseInput?: boolean };
 
 /**
  * "Försök igen": Eneo continues the failed run from its first unfinished step
  * in a child run. The key names the failure, so a second press or a lost
  * response returns the same child. A refusal says why in Swedish; the
  * network and the server's own trouble keep the answer "try again later".
+ * Where Eneo has removed the files the run would read again, or a new run
+ * would (`steps`, the failed run's), the way on is new ones (`chooseInput`).
  */
 export async function retryFailedRun(
   flowId: string,
   failedRunId: string,
+  steps: readonly FlowRunStep[],
   retry: typeof retryFlowRunFromFailedStep = retryFlowRunFromFailedStep,
 ): Promise<RetryOutcome> {
   try {
@@ -575,6 +578,9 @@ export async function retryFailedRun(
   } catch (error) {
     if (error instanceof ApiError) {
       const known = error.code ? RETRY_REFUSALS[error.code] : undefined;
+      if (error.code === "flow_run_input_files_removed" || (known?.[1] && inputFilesRemoved(steps))) {
+        return { kind: "refused", message: INPUT_GONE, startAgain: false, chooseInput: true };
+      }
       if (known) return { kind: "refused", message: known[0], startAgain: known[1] };
       // Only the refusals above say a new run with the same input is the way on; another may be about
       // the input itself or who may run the flow, which the same input cannot answer.
@@ -596,7 +602,8 @@ const INPUT_CHANGED =
  * Its key names the source, apart from the retry's, since the source was keyed
  * on this same body. When any step no longer fits (it takes no files now, or fewer, a step that requires files got
  * none, the run takes fewer in all) or the flow asks a detail the run lacks, the input needs another look: `review`
- * says so. Null when the run was given no files to start again with.
+ * says so. Null when the run was given no files to start again with, or Eneo has removed any of them: what is left would
+ * make a run of half the input that reads as if it had all of it.
  */
 export function startAgainRequest(
   failed: Pick<FlowRunPublic, "id" | "input_payload_json" | "speaker_labels" | "max_speakers">,
@@ -604,7 +611,7 @@ export function startAgainRequest(
   contract: RunContract,
 ): RunRequest | { review: string } | null {
   const given = runInputFiles(steps);
-  if (given.length === 0) return null;
+  if (given.length === 0 || inputFilesRemoved(steps)) return null;
   const takes = uploadSteps(contract);
   const primary = selectRuntimeInputStep(contract);
   const payload = failed.input_payload_json ?? {};
@@ -649,7 +656,8 @@ export function startAgainRequest(
   return { body, idempotencyKey: `flow-run-again:${failed.id}` };
 }
 
-export const INPUT_GONE = "Ljudet från den förra körningen finns inte kvar hos Eneo. Gör en ny inspelning eller välj en fil.";
+// What Eneo answers a run started with a file it no longer has.
+const INPUT_GONE_CODES = new Set(["flow_run_file_not_accessible", "flow_run_input_file_not_found"]);
 
 type StartAgainOutcome =
   | { kind: "started"; run: FlowRunPublic; contract: RunContract }
@@ -682,9 +690,9 @@ export async function startAgain(
       const run = await askRun(() => deps.startRun(flowId, request.body, request.idempotencyKey, opts.signal), opts);
       return opts.signal?.aborted ? null : { kind: "started", run, contract };
     } catch (error) {
-      // Eneo no longer keeps one of the run's files: starting again cannot work, so the page goes back to a new recording or
-      // file rather than offer the same button again.
-      if (error instanceof ApiError && error.code === "flow_run_input_file_not_found" && !opts.signal?.aborted) {
+      // Eneo no longer keeps one of the run's files, removed since the page read its steps: starting again cannot work, so
+      // the page goes back to a new recording or file rather than offer the same button again.
+      if (error instanceof ApiError && INPUT_GONE_CODES.has(error.code ?? "") && !opts.signal?.aborted) {
         return { kind: "review", message: INPUT_GONE, contract };
       }
       throw error;

@@ -59,8 +59,8 @@ export function RunFailure({
   showTranscript?: boolean;
   /** Why the last new run did not start. */
   error?: string | null;
-  /** Why Eneo would not continue the run, and whether a new run is the way on. */
-  refusal?: { message: string; startAgain: boolean } | null;
+  /** Why Eneo would not continue the run, and whether a new run, or new input, is the way on. */
+  refusal?: { message: string; startAgain: boolean; chooseInput?: boolean } | null;
   /** Eneo continues the failed run where it stopped; absent when the input itself has to change. */
   onRetry?: () => Promise<void> | void;
   /** A new run with the same audio and details: after a cancellation, or when Eneo cannot continue. */
@@ -75,12 +75,12 @@ export function RunFailure({
   const { leaveFirst } = useContext(LeaveContext);
   const wayOnId = useId();
   const cancelled = runOutcome(run.status) === "cancelled";
-  // A refusal that a new run answers leaves no point in asking Eneo again.
-  const offerRetry = Boolean(onRetry) && !refusal?.startAgain;
+  // A refusal that a new run or new input answers leaves no point in asking Eneo again.
+  const offerRetry = Boolean(onRetry) && !refusal?.startAgain && !refusal?.chooseInput;
   const offerStartAgain = Boolean(onStartAgain) && (cancelled || Boolean(refusal?.startAgain));
-  // The way back to a new recording or file: when the input itself has to change, and after a cancellation, which the
-  // person chose (with a new run of the same audio beside it, the filled one).
-  const offerChooseInput = Boolean(onChooseInput) && (Boolean(failure?.inputMustChange) || cancelled);
+  // The way back to a new recording or file: when the input itself has to change or Eneo has removed it, and after a
+  // cancellation, which the person chose (with a new run of the same audio beside it, the filled one).
+  const offerChooseInput = Boolean(onChooseInput) && (Boolean(failure?.inputMustChange) || cancelled || Boolean(refusal?.chooseInput));
   const heading = usePhaseHeading(`${cancelled ? "Avbruten" : "Misslyckades"} · ${flowName}`);
   const fallback = liveFallbackNotice(stepResults);
   const [retrying, setRetrying] = useState(false);
