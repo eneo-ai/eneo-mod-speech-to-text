@@ -213,7 +213,7 @@ function FlowDetail({ flowId }: { flowId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runOnScreen]);
   // Why Eneo would not continue the failed run on screen, and whether a new run is the way on.
-  const [retryRefusal, setRetryRefusal] = useState<{ message: string; startAgain: boolean } | null>(null);
+  const [retryRefusal, setRetryRefusal] = useState<{ message: string; startAgain: boolean; chooseInput?: boolean } | null>(null);
 
   const followAbortRef = useRef<AbortController | null>(null);
   const submitAbortRef = useRef<AbortController | null>(null);
@@ -738,11 +738,11 @@ function FlowDetail({ flowId }: { flowId: string }) {
     setRunError(null);
     setRetryRefusal(null);
     const { signal } = runView.current;
-    const outcome = await retryFailedRun(flowId, failed.run.id);
+    const outcome = await retryFailedRun(flowId, failed.run.id, failed.steps);
     // The view was left while Eneo answered: nothing is shown or followed from here.
     if (signal.aborted) return;
     if (outcome.kind === "refused") {
-      setRetryRefusal({ message: outcome.message, startAgain: outcome.startAgain });
+      setRetryRefusal(outcome);
       return;
     }
     writeRunIdToUrl(outcome.run.id);

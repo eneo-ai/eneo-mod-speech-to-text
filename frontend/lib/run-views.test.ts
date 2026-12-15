@@ -891,6 +891,14 @@ test("Försök igen continues where the run stopped; a refusal says why and offe
     refusal: { message: "Bara den som startade körningen kan fortsätta den.", startAgain: false },
   });
   assert.match(denied, /Bara den som startade körningen/);
+
+  const gone = view({
+    onRetry: async () => undefined,
+    onChooseInput: () => undefined,
+    refusal: { message: "Filer från den förra körningen finns inte kvar hos Eneo.", startAgain: false, chooseInput: true },
+  });
+  assert.match(gone, /Välj nytt ljud/);
+  assert.doesNotMatch(gone, /Försök igen|Starta en ny körning/, "neither can read files that are gone");
   assert.doesNotMatch(denied, /Starta en ny körning/);
 
   // Eneo continues only failed runs; after a cancellation the way on is a new run.

@@ -12,7 +12,7 @@ import {
   type Json,
   type RunContract,
 } from "./api";
-import { errorAdvice } from "./errors";
+import { errorAdvice, INPUT_GONE } from "./errors";
 import { fakeWebLocks } from "./fake-web-locks";
 import { loginState } from "./login-state";
 import { createOnlineStatus, type OnlineTarget } from "./online-status";
@@ -20,7 +20,6 @@ import { INCOMPLETE_ON_DEVICE, openRecordingStore, type NewRecording, type Recor
 import { uploadStepOf } from "./upload";
 import {
   retryFailedRun,
-  INPUT_GONE,
   startAgain,
   startAgainRequest,
   submitRecording,
@@ -2754,7 +2753,8 @@ test("Starta en ny körning whose audio Eneo no longer keeps goes back to a new 
   const outcome = await startAgain("flow-1", failed, steps, { online: createOnlineStatus() }, {
     getContract: async () => contract,
     startRun: async () => {
-      throw new ApiError(404, "Input file not found", null, "flow_run_input_file_not_found");
+      // What Eneo's start answers when a file went after the page read the run.
+      throw new ApiError(400, "Missing or not accessible", null, "flow_run_file_not_accessible");
     },
   });
   assert.equal(outcome?.kind, "review");
@@ -2769,6 +2769,33 @@ test("Starta en ny körning whose audio Eneo no longer keeps goes back to a new 
     }),
     { code: "flow_run_stale_version" },
   );
+});
+
+test("a run whose files Eneo has removed is never started again with what is left of them", () => {
+  const failed: FlowRunPublic = { id: "run-1", flow_id: "flow-1", status: "failed", input_payload_json: { motesnamn: "KS" } };
+  const [documents, sound] = withAttachments.steps_requiring_input!;
+  const optional: RunContract = { ...withAttachments, steps_requiring_input: [{ ...documents, required: false }, { ...sound, required: false }] };
+  const audio = { id: "result-2", step_id: "step-audio", step_order: 2, status: "completed", runtime_input_file_ids: ["part-1"] };
+  const attachments = { id: "result-1", step_id: "step-bilagor", step_order: 1, status: "completed", runtime_input_file_ids: ["doc-1"] };
+  const removed = { runtime_input_files_removed_at: "2026-12-15T09:00:00Z" };
+  assert.ok(startAgainRequest(failed, [audio, attachments], optional));
+  assert.equal(startAgainRequest(failed, [audio, { ...attachments, ...removed, runtime_input_file_ids: [] }], optional), null, "a whole step's");
+  assert.equal(startAgainRequest(failed, [{ ...audio, ...removed }, attachments], optional), null, "one of a step's");
+});
+
+test("a retry that would read removed files asks for new ones, whatever else Eneo says of the run", async () => {
+  const step: FlowRunStep = { id: "result-1", step_id: "step-audio", step_order: 1, status: "completed", runtime_input_files_removed_at: "2026-12-15T09:00:00Z" };
+  const refused = (code: string, steps: FlowRunStep[]) =>
+    retryFailedRun("flow-1", "run-1", steps, async () => {
+      throw apiError(409, code);
+    });
+  const newInput = { kind: "refused", message: INPUT_GONE, startAgain: false, chooseInput: true };
+  // Eneo's own answer, also where the files went after the page read the steps.
+  assert.deepEqual(await refused("flow_run_input_files_removed", []), newInput);
+  // A refusal a new run with the same files would answer, had they been there.
+  assert.deepEqual(await refused("flow_run_retry_source_version_stale", [step]), newInput);
+  const denied = await refused("flow_run_access_denied", [step]);
+  assert.match(denied.kind === "refused" ? denied.message : "", /Bara den som startade körningen/);
 });
 
 test("details a run left empty, as Eneo keeps them, count as missing once the flow requires them", async () => {
@@ -2851,7 +2878,7 @@ test("Starta en ny körning sends nothing more once the page is gone, and gives 
 test("Försök igen asks Eneo to continue the failed run under a key that names it, and returns the child run", async () => {
   const calls: [string, string, string][] = [];
   const child: FlowRunPublic = { id: "run-2", flow_id: "flow-1", status: "queued" };
-  const outcome = await retryFailedRun("flow-1", "run-1", async (flowId, runId, key) => {
+  const outcome = await retryFailedRun("flow-1", "run-1", [], async (flowId, runId, key) => {
     calls.push([flowId, runId, key]);
     return { run: child, created: true, source_run_id: runId, first_executed_step_order: 2, reused_step_orders: [1] };
   });
@@ -2863,7 +2890,7 @@ test("Försök igen asks Eneo to continue the failed run under a key that names 
 
 test("each refusal from Eneo's retry says why, and whether a new run with the same audio is the way on", async () => {
   const refused = async (error: unknown) =>
-    retryFailedRun("flow-1", "run-1", async () => {
+    retryFailedRun("flow-1", "run-1", [], async () => {
       throw error;
     });
   const cases: [ApiError | TypeError, RegExp, boolean][] = [
@@ -2905,7 +2932,7 @@ test("the retry goes to Eneo's retry path as a POST carrying the key", async (t)
     globalThis.fetch = original;
   });
 
-  const outcome = await retryFailedRun("flow-1", "run-1");
+  const outcome = await retryFailedRun("flow-1", "run-1", []);
 
   assert.equal(seen.length, 1);
   assert.equal(seen[0].url, "/api/eneo/flows/flow-1/runs/run-1/retry/");

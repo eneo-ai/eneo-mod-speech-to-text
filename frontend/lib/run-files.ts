@@ -126,6 +126,12 @@ export function runInputFiles(steps: readonly FlowRunStep[]): { step: FlowRunSte
 }
 
 /**
+ * Eneo has removed a file the run was given, by the flow's own time for uploads: what `runInputFiles` then says is what is
+ * left, not what the run was given.
+ */
+export const inputFilesRemoved = (steps: readonly FlowRunStep[]): boolean => steps.some((step) => Boolean(step.runtime_input_files_removed_at));
+
+/**
  * The files a run's recording is: those given to the step that transcribes (`transcribes`, by step order, from the run's
  * own graph), wherever it stands. A flow's documents may be given to a step before it, and a document is no recording.
  */

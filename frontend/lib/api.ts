@@ -487,6 +487,8 @@ export interface FlowRunStep {
   finished_at?: string;
   /** Sant när körningen skickade stegets filer som delar av samma inspelning. */
   runtime_input_single_recording?: boolean;
+  /** When Eneo first removed a file the step was given (the flow's own time for uploads); `runtime_input_file_ids` has what is left. */
+  runtime_input_files_removed_at?: string | null;
   /** The run sent the step's audio as streamed while it was recorded (`streamed`). */
   runtime_input_streamed?: boolean;
   /** The live transcript the run named for the step (`live_transcript_id`), whether or not it could be used. */
