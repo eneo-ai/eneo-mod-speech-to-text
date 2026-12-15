@@ -186,6 +186,10 @@ test("what a failed step was given is read from the run's own steps, and its upl
   assert.equal(failedStepFiles(runError({ step_id: "step-summary" }), withFields, steps), null, "a step the run's steps do not list");
   assert.equal(failedStepFiles(runError({ step_id: "step-underlag" }), withFields, []), null, "steps that could not be read say nothing: not that the field was empty");
   assert.equal(failedStepFiles(runError({ step_id: null }), withFields, steps), null);
+  for (const left of [0, 2]) {
+    const removed = { ...given("step-journal", left), runtime_input_files_removed_at: "2026-12-15T09:00:00Z" };
+    assert.deepEqual(failedStepFiles(runError({ step_id: "step-journal" }), withFields, [removed]), { given: null, field: "Journalanteckningar" }, "files Eneo has removed since: neither an empty field nor only those left");
+  }
 });
 
 test("the input has to change for the codes that say the flow could not use it, and for no other", () => {

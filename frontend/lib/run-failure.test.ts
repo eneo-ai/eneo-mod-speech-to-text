@@ -135,7 +135,7 @@ const documentsOnly: RunContract = { ...withFields, steps_requiring_input: withF
 const audioOnly: RunContract = { ...withFields, steps_requiring_input: withFields.steps_requiring_input!.filter((step) => step.input_format === "audio") };
 
 test("no readable text in an upload field names the field and never the audio, and says what is true of the files it was given", () => {
-  const view = (files: number) => runErrorView(runError({ code: "typed_io_empty_extraction", step_id: "step-journal", step_order: 3 }), {}, null, { field: "Journalanteckningar", given: files });
+  const view = (files: number | null) => runErrorView(runError({ code: "typed_io_empty_extraction", step_id: "step-journal", step_order: 3 }), {}, null, { field: "Journalanteckningar", given: files });
   assert.match(view(1).summary, /^Ingen text kunde läsas ur filen i fältet Journalanteckningar\. Filen behöver innehålla läsbar text\./);
   assert.match(
     view(4).summary,
@@ -154,6 +154,9 @@ test("no readable text in an upload field names the field and never the audio, a
     /^Ingen text kunde läsas ur filen\. Filen behöver innehålla läsbar text\./,
     "the audio step: as before",
   );
+  // Files Eneo has removed since the run cannot be counted, and the field was not left empty.
+  assert.match(view(null).summary, /^Ingen text kunde läsas ur filerna i fältet Journalanteckningar\. Varje fil behöver innehålla läsbar text\./);
+  assert.doesNotMatch(view(null).summary, /lämnades tomt/);
 });
 
 test("too much for an upload field's step asks for fewer or smaller files, and does not say splitting helps", () => {

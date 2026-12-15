@@ -79,10 +79,11 @@ export function failureInputWords(contract: RunContract | null, failed: FailedSt
 }
 
 /** What a field's step could not use, in the field's name: Eneo names the step, never the file. */
-function fieldExplanation(code: string, field: { label: string; given: number }): { what: string; hint: string } | null {
+function fieldExplanation(code: string, field: { label: string; given: number | null }): { what: string; hint: string } | null {
   if (code === "typed_io_empty_extraction") {
     // The same code is what a step that reads each file on its own gives when its field was left empty.
     if (field.given === 0) return { what: `Fältet ${field.label} lämnades tomt, och steget behöver minst en fil.`, hint: "Lägg till en fil med läsbar text." };
+    if (field.given === null) return { what: `Ingen text kunde läsas ur filerna i fältet ${field.label}.`, hint: "Varje fil behöver innehålla läsbar text." };
     return field.given === 1
       ? { what: `Ingen text kunde läsas ur filen i fältet ${field.label}.`, hint: "Filen behöver innehålla läsbar text." }
       : {

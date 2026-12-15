@@ -2,7 +2,7 @@ import type { FlowGraph, FlowRunError, FlowRunResult, FlowRunStep, LiveFallbackR
 import { makesText } from "./flow-output";
 import { uploadFieldLabel } from "./flow-session";
 import { formatTimeOfDay } from "./format";
-import { runInputFiles } from "./run-files";
+import { inputFilesRemoved, runInputFiles } from "./run-files";
 import { ofContractVersion } from "./run-progress";
 import { uploadFieldSteps } from "./upload";
 
@@ -148,11 +148,12 @@ export const inputMustChange = (error: Pick<FlowRunError, "code"> | null | undef
   !!error && (INPUT_CODES as readonly string[]).includes(error.code);
 
 /**
- * The files the step a run failed at was given: how many, and the name of the upload field they were chosen in (null
- * for the audio step, and for a contract that is not the run's).
+ * The files the step a run failed at was given: how many (null once Eneo has removed any of them, since only what is left
+ * can be counted), and the name of the upload field they were chosen in (null for the audio step, and for a contract that
+ * is not the run's).
  */
 export interface FailedStepFiles {
-  given: number;
+  given: number | null;
   field: string | null;
 }
 
@@ -167,8 +168,9 @@ export function failedStepFiles(
   steps: readonly FlowRunStep[],
 ): FailedStepFiles | null {
   const stepId = error?.step_id;
-  if (!stepId || !steps.some((step) => step.step_id === stepId)) return null;
-  const given = runInputFiles(steps).find(({ step }) => step.step_id === stepId)?.fileIds.length ?? 0;
+  const failed = steps.find((step) => step.step_id === stepId);
+  if (!stepId || !failed) return null;
+  const given = inputFilesRemoved([failed]) ? null : (runInputFiles([failed])[0]?.fileIds.length ?? 0);
   const fields = uploadFieldSteps(contract);
   const field = fields.find((step) => step.step_id === stepId);
   return { given, field: field ? uploadFieldLabel(field, fields) : null };
