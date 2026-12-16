@@ -39,12 +39,15 @@ Runs the page can open with ?run=<id> (runs.<name>):
   done          finished, a report, two files and a transcript with audio
   plain         finished, text only, no transcript
   failed        failed in step 2, retryable
+  fieldUnreadable  failed in step 1 of flow7, which reads each of the three files of Bilagor on its own: no readable text
+  fieldStopped     the same step, stopped by its time limit with two of the three files read; retryable
   running       never ends, for the progress view
   review        paused for "who is who" (flow2)
   reviewText    paused for a text step's output to be checked
   corrected     finished like done, its transcript corrected after the document
   pdf           finished, the document only its PDF, previewed from the step's text
   pdfLong       like pdf, a document long enough to fold
+  inputLoss     finished like done, a file its report was to read without readable text
   long          finished like done, its transcript a meeting of about two hours (2,000 passages, three speakers)
 The paused review run has a passage split off to a third speaker, and its
 checkpoint keeps the naming step's own proposal (original_payload_json).
@@ -144,7 +147,7 @@ BUILD = {"ok": True, "revision": "c5d54608d5833737677157bde44b95b969e67bbb", "bu
 # Every identifier the stub hands out is one of tests/fixtures/ids.json, which the gate's specs read too: the backend's live
 # route takes UUIDs for the flow and the step, and Eneo's own ids are UUIDs.
 IDS = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "ids.json").read_text())
-F1, F2, F3, F4, F5 = (IDS["flows"][f"flow{n}"] for n in range(1, 6))
+F1, F2, F3, F4, F5, F6, F7 = (IDS["flows"][f"flow{n}"] for n in range(1, 8))
 AUDIO_STEP_ID, REVIEW_STEP_ID, REPORT_STEP_ID = IDS["steps"]["audio"], IDS["steps"]["review"], IDS["steps"]["report"]
 RUN, FILE, CHECKPOINT_ID, RESULT = IDS["runs"], IDS["files"], IDS["checkpoints"], IDS["results"]
 
@@ -166,6 +169,18 @@ AUDIO_STEP = {
     "max_file_size_bytes": 200 * 1024 * 1024,
     "accepted_mimetypes": ["audio/webm", "audio/mpeg", "audio/wav", "audio/mp4", "audio/x-m4a", "audio/ogg"],
 }
+
+
+def document_step(key, order, label, description, required, max_files):
+    """A step that takes documents, as the run contract lists it: the author's name and help text for the person."""
+    return {
+        "step_id": IDS["steps"][key], "step_order": order, "label": label, "description": description,
+        "input_format": "document", "required": required, "max_files": max_files, "max_file_size_bytes": 50 * 1024 * 1024,
+        "accepted_mimetypes": ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                               "text/plain"],
+    }
+
+
 LIVE_ON = {"live": {"available": True, "reason": None}, "speaker_labels": {"selectable": True, "required": False, "default": False},
            "max_speakers": {"form_field": None, "participants_field": "deltagare"}}
 
@@ -209,6 +224,23 @@ FLOWS = {f["published"]["id"]: f for f in [
     # A flow that asks a date (the lazy calendar of the details form), kept out of the list: no state of the list changes.
     flow(F5, "Nämndmöte med mötesdatum", "Frågar efter dagen mötet hölls.", 1, ("space-1", "Kommunledningskontoret"),
          [{"name": "motesdatum", "label": "Mötesdatum", "type": "date", "required": False, "order": 1}], listed=False),
+    # A flow without audio, two steps that each take documents: an upload field for each, neither required. Kept out of
+    # the list, as F7 is: no state of the list changes.
+    flow(F6, "Utredning till sammanställning", "Sammanställer en utredning ur dess underlag.", 1, ("space-2", "Socialtjänsten"),
+         [{"name": "arende", "label": "Ärende", "type": "text", "required": False, "order": 1}], listed=False,
+         steps_requiring_input=[
+             document_step("underlag", 1, "Underlag", "Alla typer av utredningsunderlag förutom ASI", False, 1000),
+             document_step("asi", 2, "ASI", "Ladda upp ASIn (en eller flera filer)", False, 1000)],
+         aggregate_max_files=2000,
+         final_output={"output_type": "docx", "delivery": "artifact"}),
+    # A document step before the audio step, which it requires files for: the audio step is still the one that is recorded.
+    flow(F7, "Möte med bilagor till protokoll", "Skriver ett protokoll ur mötets ljud och dess bilagor.", 1,
+         ("space-1", "Kommunledningskontoret"), [PARTICIPANTS], listed=False,
+         # Its step reads each file on its own, so it takes few: the field says so, and what a pick past it left out.
+         steps_requiring_input=[document_step("bilagor", 1, "Bilagor", "Dagordning och handlingar till mötet.", True, 3),
+                                dict(AUDIO_STEP, step_order=2)],
+         aggregate_max_files=15,
+         final_output={"output_type": "docx", "delivery": "artifact"}),
 ]}
 
 
@@ -325,6 +357,12 @@ GRAPH = {
 # flow2 stops for the person after transcribing: its second step is the speaker review.
 GRAPH_WITH_REVIEW = {**GRAPH, "nodes": [GRAPH["nodes"][0], dict(GRAPH["nodes"][1], id=REVIEW_STEP_ID, label="Talare",
                                                                output_type="json")]}
+# flow7's own steps, as a run of it shows them: the documents are read, each file on its own, before the audio.
+GRAPH_WITH_FIELD = {**GRAPH, "nodes": [
+    {"id": IDS["steps"]["bilagor"], "label": "Läs bilagorna", "type": "llm", "step_order": 1, "input_source": "flow_input",
+     "input_type": "document", "output_type": "json", "output_mode": None},
+    dict(GRAPH["nodes"][0], step_order=2),
+    dict(GRAPH["nodes"][1], step_order=3, label="Skriv protokollet", output_type="docx")]}
 FILES = [
     {"file_id": FILE["pdf"], "name": "Protokoll kommunstyrelsen 2026-09-24.pdf", "mimetype": "application/pdf", "size": len(PDF),
      "step_id": REPORT_STEP_ID},
@@ -362,16 +400,38 @@ def only_pdf(text):
             "step_status": ["completed", "completed"]}
 
 
+def field_failed(code, message, retryable, details=None):
+    """A run of flow7 that failed at its first step, the one that reads the files of Bilagor. Eneo lists every step of a
+    run with the files it was started with, and closes the steps that never started along with the run."""
+    never = {"status": "cancelled", "started_at": None, "finished_at": None, "input_payload_json": None, "output_payload_json": None}
+    error = {"code": code, "retryable": retryable, "step_id": IDS["steps"]["bilagor"], "step_order": 1, "message": message}
+    return {"status": "failed", "graph": GRAPH_WITH_FIELD, "step_status": ["failed", "cancelled", "cancelled"],
+            "error": dict(error, details=details) if details else error,
+            "steps": [{"id": RESULT["bilagor"], "step_id": IDS["steps"]["bilagor"], "step_order": 1, "status": "failed",
+                       "started_at": "2026-09-24T09:00:00Z", "finished_at": "2026-09-24T09:15:00Z",
+                       "runtime_input_file_ids": [FILE["docA"], FILE["docB"], FILE["docC"]],
+                       "input_payload_json": {}, "output_payload_json": None},
+                      dict(never, id=RESULT["transcribe"], step_id=AUDIO_STEP_ID, step_order=2, runtime_input_file_ids=[FILE["audioA"]]),
+                      dict(never, id=RESULT["report"], step_id=REPORT_STEP_ID, step_order=3, runtime_input_file_ids=[])]}
+
+
 RUNS = {
     RUN["done"]: DONE,
     RUN["fileText"]: dict(DONE, result={"kind": "file_backed_text", "preview": REPORT, "file": TEXT_FILE}, result_files=[TEXT_FILE]),
     # Finished like done, its report with a table.
     RUN["table"]: dict(DONE, steps=[TRANSCRIBE_STEP, dict(REPORT_STEP, output_payload_json={"text": TABLE_REPORT})]),
+    # Finished like done, though a file had no text to read: Eneo completes the run and marks the step.
+    RUN["inputLoss"]: dict(DONE, steps=[TRANSCRIBE_STEP, dict(REPORT_STEP, diagnostics=[
+        {"code": "runtime_input_source_text_unavailable", "message": "Step 2: source 1 has no extracted text.", "severity": "warning"}])]),
     RUN["plain"]: {"status": "completed", "result": {"kind": "inline_text", "text": "Protokollet är klart."},
                   "steps": [dict(REPORT_STEP, step_id=AUDIO_STEP_ID, input_payload_json={})], "step_status": ["completed", "completed"]},
     RUN["failed"]: {"status": "failed", "steps": [TRANSCRIBE_STEP], "step_status": ["completed", "failed"],
                    "error": {"code": "flow_step_failed", "retryable": True, "step_id": REPORT_STEP_ID, "step_order": 2,
                              "message": "Step 2 failed: the model provider returned 503 Service Unavailable."}},
+    RUN["fieldUnreadable"]: field_failed("typed_io_empty_extraction", "Step 1: no text could be extracted from the input.", False),
+    # Eneo says how far a step that works through its files in turn got, once the run has failed.
+    RUN["fieldStopped"]: field_failed("flow_step_timeout", "Step 1 timed out after 900 seconds.", True,
+                                      {"completed_items": 2, "total_items": 3}),
     RUN["running"]: {"status": "running", "steps": [], "step_status": ["completed", "running"]},
     # Still transcribing, with the speaker review ahead (flow2).
     RUN["beforeReview"]: {"status": "running", "steps": [], "step_status": ["running", None]},
@@ -1060,6 +1120,8 @@ class Handler(BaseHTTPRequestHandler):
             run = run_state(parse_qs(url.query).get("run_id", [""])[0])
             if run is None:
                 return self.send(200, graph)
+            # A fixture run of a flow with steps of its own carries their graph.
+            graph = run.get("graph", graph)
             # Each step's status in the run, and why an audio step's live text is not used, once it decided.
             reasons = {step["step_id"]: step.get("live_fallback_reason") for step in run["steps"]}
             return self.send(200, {**graph, "nodes": [dict(n, run_status=s, live_fallback_reason=reasons.get(n["id"]))
@@ -1179,7 +1241,8 @@ class Handler(BaseHTTPRequestHandler):
                 if fid == F3:
                     return self.send(409, {"code": "flow_run_stale_version", "detail": "The flow has a newer published version."})
                 # As Eneo checks a step's input: a live transcript only with streamed audio, and streamed only with files.
-                audio = next(iter((self.json_body().get("step_inputs") or {}).values()), {})
+                # The audio step's entry, whichever others the run has: a flow may take documents at steps of their own.
+                audio = (self.json_body().get("step_inputs") or {}).get(AUDIO_STEP_ID, {})
                 if audio.get("live_transcript_id") and not audio.get("streamed"):
                     return self.send(400, {"code": "flow_run_live_transcript_requires_streamed",
                                            "message": "A live transcript is sent only with streamed audio: set streamed."})

@@ -22,11 +22,14 @@ import {
   speakerLabelsGap,
   SPEAKERS_UNAVAILABLE,
   storageLine,
+  uploadFieldLabel,
+  uploadFieldTakes,
   type DetailValue,
   type LiveClient,
   type SubmitRequest,
 } from "./flow-session";
 import type { KeyValueStorage } from "./browser-storage";
+import { markUploadStep } from "./upload";
 import { createActionLabel, makesText } from "./flow-output";
 import { lastUsedFlow, withLastUsedFirst } from "./last-used-flow";
 
@@ -1921,47 +1924,296 @@ test("a refused file gives back the last file that fitted, never another pick st
   assert.equal(session.getSnapshot().file?.durationMs, 30_000);
 });
 
-test("a document is sent under the type the flow takes, whatever name the browser gave it", async () => {
+type StepInput = NonNullable<RunContract["steps_requiring_input"]>[number];
+
+/** An upload field's step as a flow author publishes it: documents, as many as Eneo's step takes. */
+const documentStep = (step_id: string, step_order: number, overrides: Partial<StepInput> = {}): StepInput => ({
+  step_id,
+  step_order,
+  input_format: "document",
+  max_files: 1000,
+  max_file_size_bytes: 1024,
+  accepted_mimetypes: ["text/markdown", "text/plain", "application/pdf"],
+  ...overrides,
+});
+
+/** The reported flow: two steps that each take documents, and no audio. */
+const twoFields = (overrides: Partial<RunContract> = {}, underlag: Partial<StepInput> = {}, asi: Partial<StepInput> = {}) =>
+  audioContract({
+    form_fields: [],
+    transcription: null,
+    aggregate_max_files: 2000,
+    steps_requiring_input: [
+      documentStep("step-asi", 2, { label: "ASI", description: "Ladda upp ASI-intervjun", required: false, ...asi }),
+      documentStep("step-underlag", 1, { label: "Underlag", description: "Utredningens underlag.", required: false, ...underlag }),
+    ],
+    ...overrides,
+  });
+
+const pdf = (name: string, size?: number) => {
+  const file = new File(["%PDF"], name, { type: "application/pdf" });
+  if (size != null) Object.defineProperty(file, "size", { value: size });
+  return file;
+};
+
+const held = (session: FlowSession, stepId: string) => (session.getSnapshot().stepFiles[stepId] ?? []).map((file) => file.filename);
+
+test("each upload field takes several files: more are added later, one is removed, and each field keeps its own", async () => {
   const { session } = await setup();
-  session.setContract(
-    audioContract({
-      steps_requiring_input: [
-        {
-          step_id: "step-doc",
-          input_format: "document",
-          max_files: 1,
-          max_file_size_bytes: 1024,
-          accepted_mimetypes: ["text/markdown", "text/plain", "application/pdf"],
-        },
-      ],
-    }),
+  session.setContract(twoFields());
+  assert.deepEqual(session.getSnapshot().modes, ["ladda-upp"], "a flow without audio only takes files");
+  assert.deepEqual(session.getSnapshot().stepFiles, {});
+
+  session.addFiles("step-underlag", [pdf("utredning.pdf"), pdf("samtal.pdf")]);
+  session.addFiles("step-asi", [pdf("asi.pdf")]);
+  session.addFiles("step-underlag", [pdf("journal.pdf")]);
+  assert.deepEqual(held(session, "step-underlag"), ["utredning.pdf", "samtal.pdf", "journal.pdf"], "a later pick joins the earlier ones");
+  assert.deepEqual(held(session, "step-asi"), ["asi.pdf"]);
+  assert.deepEqual(session.getSnapshot().stepProblems, {});
+
+  session.removeFile("step-underlag", session.getSnapshot().stepFiles["step-underlag"][1]);
+  assert.deepEqual(held(session, "step-underlag"), ["utredning.pdf", "journal.pdf"]);
+  assert.deepEqual(held(session, "step-asi"), ["asi.pdf"], "the other field is untouched");
+  session.removeFile("step-asi", session.getSnapshot().stepFiles["step-asi"][0]);
+  assert.deepEqual(Object.keys(session.getSnapshot().stepFiles), ["step-underlag"], "a field emptied holds nothing");
+
+  session.addFiles("step-okant", [pdf("vilse.pdf")]);
+  assert.deepEqual(Object.keys(session.getSnapshot().stepFiles), ["step-underlag"], "a step the flow does not have takes nothing");
+  session.chooseFile(pdf("vilse.pdf"));
+  assert.equal(session.getSnapshot().file, null, "and a flow without audio has no file of the audio step's kind");
+});
+
+test("a field's file is sent under the type its step takes, whatever name the browser gave it", async () => {
+  const { session } = await setup();
+  session.setContract(twoFields());
+  const type = () => session.getSnapshot().stepFiles["step-underlag"].at(-1)?.blob.type;
+
+  session.addFiles("step-underlag", [new File(["# Plan"], "underlag.md")]);
+  assert.equal(type(), "text/markdown", "no type from the browser: the name says Markdown, and Eneo refuses a part without the type");
+  session.addFiles("step-underlag", [new File(["# Plan"], "Underlag.MD", { type: "text/x-markdown" })]);
+  assert.equal(type(), "text/markdown", "another spelling of a type the step takes");
+  session.addFiles("step-underlag", [pdf("plan.pdf")]);
+  assert.equal(type(), "application/pdf");
+  assert.deepEqual(held(session, "step-underlag"), ["underlag.md", "Underlag.MD", "plan.pdf"]);
+});
+
+test("each picked file is checked against its own field's step, and the field says by name what it did not take", async () => {
+  const { session } = await setup();
+  session.setContract(twoFields({}, {}, { accepted_mimetypes: ["application/pdf"], max_file_size_bytes: 4096 }));
+  const said = (stepId: string) => session.getSnapshot().stepProblems[stepId];
+
+  session.addFiles("step-underlag", [pdf("stor.pdf", 4096), new File(["img"], "bild.png", { type: "image/png" }), pdf("plan.pdf"), new File([], "tom.pdf", { type: "application/pdf" })]);
+  assert.deepEqual(held(session, "step-underlag"), ["plan.pdf"], "the file that fits is taken, whatever came with it");
+  assert.equal(
+    said("step-underlag"),
+    "”stor.pdf” lades inte till: den är större än 1 kB. ”bild.png” lades inte till: filtypen stöds inte. ”tom.pdf” lades inte till: filen är tom.",
   );
+  assert.equal(session.getSnapshot().problem, null, "said under the field, not as the page's problem");
+
+  // The other field has its own limits: the size the first refused fits, and Markdown does not.
+  session.addFiles("step-asi", [pdf("stor.pdf", 4096), new File(["# Plan"], "underlag.md")]);
+  assert.deepEqual(held(session, "step-asi"), ["stor.pdf"]);
+  assert.equal(said("step-asi"), "”underlag.md” lades inte till: filtypen stöds inte.");
+  assert.equal(said("step-underlag")?.startsWith("”stor.pdf”"), true, "each field's answer is its own");
+
+  session.addFiles("step-underlag", [pdf("till.pdf")]);
+  assert.equal(said("step-underlag"), undefined, "a pick that was taken whole answers the earlier one");
+
+  const images = ["a", "b", "c", "d", "e"].map((name) => new File(["img"], `${name}.png`, { type: "image/png" }));
+  session.addFiles("step-asi", images);
+  assert.equal(
+    said("step-asi"),
+    "”a.png” lades inte till: filtypen stöds inte. ”b.png” lades inte till: filtypen stöds inte. ”c.png” lades inte till: filtypen stöds inte. 2 filer till lades inte heller till.",
+    "a long list is counted after the first three",
+  );
+  session.removeFile("step-asi", session.getSnapshot().stepFiles["step-asi"][0]);
+  assert.equal(said("step-asi"), undefined, "an answer about an earlier pick goes when the field's files change");
+});
+
+test("a field holds no more files than its step takes, and a field for one file takes a new pick in the earlier one's place", async () => {
+  const { session } = await setup();
+  session.setContract(twoFields({}, { max_files: 2 }, { max_files: 1 }));
+  const said = (stepId: string) => session.getSnapshot().stepProblems[stepId];
+
+  session.addFiles("step-underlag", [pdf("ett.pdf"), pdf("tva.pdf"), pdf("tre.pdf")]);
+  assert.deepEqual(held(session, "step-underlag"), ["ett.pdf", "tva.pdf"]);
+  assert.equal(said("step-underlag"), "Fältet tar högst 2 filer. En fil lades inte till.");
+  session.addFiles("step-underlag", [pdf("fyra.pdf"), pdf("fem.pdf")]);
+  assert.deepEqual(held(session, "step-underlag"), ["ett.pdf", "tva.pdf"], "a full field keeps what it has");
+  assert.equal(said("step-underlag"), "Fältet tar högst 2 filer. 2 filer lades inte till.");
+
+  session.addFiles("step-asi", [pdf("asi.pdf")]);
+  session.addFiles("step-asi", [pdf("asi-ny.pdf")]);
+  assert.deepEqual(held(session, "step-asi"), ["asi-ny.pdf"], "the new pick replaces the earlier file");
+  assert.equal(said("step-asi"), undefined);
+  session.addFiles("step-asi", [pdf("forsta.pdf"), pdf("andra.pdf")]);
+  assert.deepEqual(held(session, "step-asi"), ["forsta.pdf"]);
+  assert.equal(said("step-asi"), "Fältet tar bara en fil. En fil lades inte till.");
+  session.addFiles("step-asi", [new File(["img"], "bild.png", { type: "image/png" })]);
+  assert.deepEqual(held(session, "step-asi"), ["forsta.pdf"], "a pick the field refuses leaves the earlier file");
+});
+
+test("the run's files stay within what Eneo takes for all steps together, the audio file counted", async () => {
+  const { session } = await setup();
+  session.setContract(twoFields({ aggregate_max_files: 3 }));
+  session.addFiles("step-underlag", [pdf("ett.pdf"), pdf("tva.pdf")]);
+  session.addFiles("step-asi", [pdf("tre.pdf"), pdf("fyra.pdf")]);
+  assert.deepEqual(held(session, "step-asi"), ["tre.pdf"]);
+  assert.equal(session.getSnapshot().stepProblems["step-asi"], "Flödet tar högst 3 filer sammanlagt. En fil lades inte till.");
+  session.removeFile("step-underlag", session.getSnapshot().stepFiles["step-underlag"][0]);
+  session.addFiles("step-asi", [pdf("fyra.pdf")]);
+  assert.deepEqual(held(session, "step-asi"), ["tre.pdf", "fyra.pdf"], "room that was given back is room");
+
+  const withAudio = await setup();
+  const [audio] = audioContract().steps_requiring_input!;
+  withAudio.session.setContract(audioContract({ aggregate_max_files: 2, steps_requiring_input: [{ ...audio, step_order: 2 }, documentStep("step-bilagor", 1, { label: "Bilagor" })] }));
+  withAudio.session.selectMode("ladda-upp");
+  withAudio.session.chooseFile(new File(["audio"], "mote.mp3", { type: "audio/mpeg" }));
+  withAudio.session.addFiles("step-bilagor", [pdf("ett.pdf"), pdf("tva.pdf")]);
+  assert.deepEqual(held(withAudio.session, "step-bilagor"), ["ett.pdf"], "the audio file is one of the run's files");
+  assert.equal(withAudio.session.getSnapshot().stepProblems["step-bilagor"], "Flödet tar högst 2 filer sammanlagt. En fil lades inte till.");
+});
+
+test("every field's files go with the send, per step in the flow's order, and a confirmed send empties the fields", async () => {
+  const sent: SubmitRequest[] = [];
+  const { session } = await setup();
+  session.setHandlers({ submit: async (request) => void sent.push(request) });
+  session.setContract(twoFields());
+  session.addFiles("step-asi", [pdf("asi.pdf")]);
+  session.addFiles("step-underlag", [pdf("utredning.pdf"), pdf("samtal.pdf")]);
+  assert.equal(await session.createDocument(), true);
+  assert.equal(sent[0].input, null, "a flow without audio has no file of the audio step's kind");
+  assert.deepEqual(
+    sent[0].stepFiles.map(({ stepId, files }) => [stepId, files.map((file) => file.filename)]),
+    [
+      ["step-underlag", ["utredning.pdf", "samtal.pdf"]],
+      ["step-asi", ["asi.pdf"]],
+    ],
+  );
+  assert.deepEqual(session.getSnapshot().stepFiles, {}, "Eneo has them");
+
+  session.addFiles("step-asi", [pdf("asi.pdf")]);
+  assert.equal(await session.createDocument(), true);
+  assert.deepEqual(sent[1].stepFiles.map(({ stepId }) => stepId), ["step-asi"], "an optional field left empty is left out");
+  assert.equal(await session.createDocument(), true, "optional fields, all empty: the form alone is the run's input");
+  assert.deepEqual(sent[2].stepFiles, []);
+});
+
+test("a required upload field left empty is said in the form before anything is sent, for a file and for a recording", async () => {
+  const sent: SubmitRequest[] = [];
+  const [audio] = audioContract().steps_requiring_input!;
+  // A document step before the audio step: the recording is the audio step's, the documents a field's.
+  const contract = audioContract({
+    form_fields: [],
+    steps_requiring_input: [documentStep("step-bilagor", 1, { label: "Bilagor" }), { ...audio, step_order: 2 }],
+  });
+  const { session, recorders } = await setup();
+  session.setHandlers({ submit: async (request) => void sent.push(request) });
+  session.setContract(contract);
+  assert.deepEqual(session.getSnapshot().modes, ["stromma", "spela-in", "ladda-upp"], "the audio step still offers recording");
+
   session.selectMode("ladda-upp");
+  session.chooseFile(new File(["audio"], "mote.mp3", { type: "audio/mpeg" }));
+  assert.equal(session.getSnapshot().file?.filename, "mote.mp3", "the chosen file is the audio step's");
+  assert.equal(await session.createDocument(), false);
+  assert.deepEqual(session.getSnapshot().missingFiles, ["step-bilagor"], "required unless Eneo says it is not");
+  assert.equal(sent.length, 0, "nothing was uploaded for a run Eneo would refuse");
+  assert.equal(session.getSnapshot().file?.filename, "mote.mp3");
 
-  session.chooseFile(new File(["# Plan"], "underlag.md"));
-  assert.equal(session.getSnapshot().problem, null, "no type from the browser: the name says Markdown");
-  assert.equal(session.getSnapshot().file?.blob.type, "text/markdown", "Eneo refuses a part without the type");
+  session.addFiles("step-bilagor", [pdf("bilaga.pdf")]);
+  assert.deepEqual(session.getSnapshot().missingFiles, [], "a file in the field answers it");
+  assert.equal(await session.createDocument(), true);
+  assert.equal(sent[0].input?.kind, "file");
+  assert.deepEqual(sent[0].stepFiles.map(({ stepId, files }) => [stepId, files.length]), [["step-bilagor", 1]]);
 
-  session.chooseFile(new File(["# Plan"], "Underlag.MD", { type: "text/x-markdown" }));
-  assert.equal(session.getSnapshot().file?.blob.type, "text/markdown", "another spelling of a type the flow takes");
-  assert.equal(session.getSnapshot().file?.filename, "Underlag.MD");
+  session.selectMode("spela-in");
+  await session.start();
+  recorders[0].emit("audio");
+  await session.stop();
+  await until(() => session.getSnapshot().phase === "ready");
+  assert.equal(await session.createDocument(), false, "a recording waits for the field too");
+  assert.deepEqual(session.getSnapshot().missingFiles, ["step-bilagor"]);
+  assert.equal(session.getSnapshot().phase, "ready", "and is kept");
+  session.addFiles("step-bilagor", [pdf("bilaga.pdf")]);
+  assert.equal(await session.createDocument(), true);
+  assert.equal(sent[1].input?.kind, "recording");
+  assert.deepEqual(sent[1].stepFiles.map(({ stepId }) => stepId), ["step-bilagor"]);
+});
 
-  session.chooseFile(new File(["%PDF"], "plan.pdf", { type: "application/pdf" }));
-  assert.equal(session.getSnapshot().file?.blob.type, "application/pdf");
-
-  session.chooseFile(new File(["img"], "bild.png", { type: "image/png" }));
-  assert.deepEqual(session.getSnapshot().problem, {
-    title: "Filtypen stöds inte.",
-    detail: "Flödet tar emot PDF, text och Markdown.",
+test("a file Eneo refuses for an upload field is answered with that field's limits and its name, and the files stay", async () => {
+  const { session } = await setup();
+  let refusal: unknown = null;
+  session.setHandlers({
+    submit: async () => {
+      if (refusal) throw refusal;
+    },
   });
+  session.setContract(twoFields({}, {}, { max_file_size_bytes: 4096, accepted_mimetypes: ["application/pdf"] }));
+  session.addFiles("step-underlag", [pdf("utredning.pdf")]);
+  session.addFiles("step-asi", [pdf("asi.pdf")]);
 
-  const big = new File(["x"], "stor.pdf", { type: "application/pdf" });
-  Object.defineProperty(big, "size", { value: 4096 });
-  session.chooseFile(big);
+  refusal = new ApiError(413, "too large", null, "file_too_large");
+  markUploadStep(refusal, "step-asi");
+  assert.equal(await session.createDocument(), false);
   assert.deepEqual(session.getSnapshot().problem, {
-    title: "Filen är större än flödet tar emot (högst 1\u00a0kB).",
-    detail: "Välj en mindre fil eller dela upp den.",
+    title: "Filen är större än flödet tar emot (högst 4 kB).",
+    detail: "Det gäller fältet ASI. Välj en mindre fil eller dela upp den.",
   });
+  assert.deepEqual(held(session, "step-asi"), ["asi.pdf"]);
+  assert.deepEqual(held(session, "step-underlag"), ["utredning.pdf"]);
+
+  refusal = new ApiError(415, "wrong type", null, "unsupported_media_type");
+  markUploadStep(refusal, "step-asi");
+  assert.equal(await session.createDocument(), false);
+  assert.deepEqual(session.getSnapshot().problem, { title: "Filtypen stöds inte.", detail: "Det gäller fältet ASI. Flödet tar emot PDF." });
+
+  refusal = new Error("Nätverket svarade inte.");
+  assert.equal(await session.createDocument(), false);
+  assert.match(session.getSnapshot().problem?.detail ?? "", /^Filerna finns kvar\./, "several files are kept, and said so");
+
+  // Eneo names the steps that lack a file it requires: a contract read before the author made the step required.
+  refusal = new ApiError(
+    400,
+    "missing",
+    { code: "flow_run_required_step_input_missing", context: { step_ids: ["step-asi", "step-nagot-annat"] } },
+    "flow_run_required_step_input_missing",
+  );
+  assert.equal(await session.createDocument(), false);
+  assert.deepEqual(session.getSnapshot().missingFiles, ["step-asi"], "the field says it, as when the form finds it first");
+
+  refusal = null;
+  assert.equal(await session.createDocument(), true);
+  assert.deepEqual(session.getSnapshot().missingFiles, []);
+});
+
+test("a field the newer flow no longer has takes its files with it; the others keep theirs", async () => {
+  const { session } = await setup();
+  session.setContract(twoFields());
+  session.addFiles("step-underlag", [pdf("utredning.pdf")]);
+  session.addFiles("step-asi", [pdf("asi.pdf")]);
+  const contract = twoFields();
+  session.setContract({ ...contract, steps_requiring_input: contract.steps_requiring_input!.filter((step) => step.step_id === "step-asi") });
+  assert.deepEqual(Object.keys(session.getSnapshot().stepFiles), ["step-asi"]);
+  session.setContract(null);
+  assert.deepEqual(Object.keys(session.getSnapshot().stepFiles), ["step-asi"], "a contract being read again takes nothing away");
+});
+
+test("an upload field is named by its author, else neutrally, and says what its own step takes", () => {
+  const underlag = documentStep("u", 1, { label: " Underlag " });
+  const unnamed = documentStep("a", 2);
+  const one = documentStep("b", 3, { max_files: 1 });
+  const sound = documentStep("c", 4, { input_format: "audio" });
+  assert.equal(uploadFieldLabel(underlag, [underlag, unnamed]), "Underlag");
+  assert.equal(uploadFieldLabel(unnamed, [underlag, unnamed]), "Filer", "the only unnamed field needs no number");
+  assert.equal(uploadFieldLabel(unnamed, [underlag, unnamed, one]), "Filer till steg 2", "two unnamed fields are told apart by their step");
+  assert.equal(uploadFieldLabel(one, [underlag, unnamed, one]), "Fil till steg 3");
+  assert.equal(uploadFieldLabel(sound, [sound]), "Ljudfiler");
+  assert.equal(uploadFieldLabel({ ...sound, max_files: 1 }, [sound]), "Ljudfil");
+
+  assert.equal(uploadFieldTakes(underlag), "Tar emot PDF, text och Markdown, högst 1 kB per fil, högst 1 000 filer.");
+  assert.equal(uploadFieldTakes(one), "Tar emot PDF, text och Markdown, en fil, högst 1 kB.");
+  assert.equal(uploadFieldTakes({ step_id: "d", input_format: "document", max_files: 5 }), "Tar emot filer, högst 5 filer.");
+  assert.equal(uploadFieldTakes({ step_id: "e", input_format: "document" }), null, "a step that says nothing of it");
 });
 
 test("the file chooser offers the flow's types by extension too, so the dialog does not grey out a known file", () => {

@@ -55,6 +55,9 @@ const OWNER_CODES: Record<string, string> = {
   flow_not_published: "Flödet är inte publicerat just nu och kan inte användas.",
 };
 
+/** Eneo removes a run's uploads by the flow's own time for them, before the run itself: no run can read them again. */
+export const INPUT_GONE = "Filer från den förra körningen finns inte kvar hos Eneo. Gör en ny inspelning eller välj filerna på nytt.";
+
 const CODES: Record<string, string> = {
   // Starting a run: what was sent, and how to change it.
   flow_run_stale_version: "Flödet har uppdaterats. Kontrollera uppgifterna och försök igen.",
@@ -101,6 +104,7 @@ const CODES: Record<string, string> = {
   flow_dispatch_failed: "Körningen kunde inte startas just nu. Försök igen om en stund.",
   flow_live_transcription_unavailable: "Livetexten är inte tillgänglig. Spela in som vanligt, texten skapas när du är klar.",
   flow_run_input_file_not_found: "Inspelningen eller filen för den här körningen kunde inte hittas.",
+  flow_run_input_files_removed: INPUT_GONE,
   flow_run_access_denied: "Du har inte tillgång till den här körningen.",
   // Access for Tal till text itself.
   insufficient_scope: KEY_SCOPE,

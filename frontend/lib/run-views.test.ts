@@ -339,7 +339,7 @@ test("the result names its time like a person, keeps the steps behind plain word
 const resultOf = (
   run: Record<string, unknown>,
   files: ResultFileView[] = [],
-  extra: { onStartAgain?: () => void; stepResults?: FlowRunStep[]; delivery?: ResultDelivery | null; deliveryStale?: boolean } = {},
+  extra: { onStartAgain?: () => void; steps?: StepView[]; stepResults?: FlowRunStep[]; delivery?: ResultDelivery | null; deliveryStale?: boolean } = {},
 ) =>
   markup(
     createElement(AuthenticatedUserContext.Provider, { value: person }, createElement(RunResult, {
@@ -440,6 +440,24 @@ test("a plain result keeps its check and says nothing of a sending, also with a 
   assert.match(html, /<h1[^>]*>Texten är klar<\/h1>/);
   assert.equal(tile(html), "green");
   assert.doesNotMatch(text(html), /mottagaren|skickas/i);
+});
+
+test("a finished run whose step got nothing to read says so over the result, and stays finished", () => {
+  const lost: FlowRunStep = {
+    id: "result-1", step_id: "step-1", step_order: 1, status: "completed",
+    diagnostics: [{ code: "empty_flow_input", message: "Step 1: input_source 'flow_input' resolved to empty text.", severity: "warning" }],
+  };
+  const steps: StepView[] = [{ order: 1, label: "Intervju", state: "done", transcribes: true, note: null }];
+  const shown = { created_at: created, result: { kind: "inline_text", text: "Protokollet är klart." } };
+  const html = resultOf(shown, [], { steps, stepResults: [lost] });
+  assert.match(html, /<h1[^>]*>Texten är klar<\/h1>/);
+  assert.match(text(html), /Klar, men kontrollera resultatet Steget (?:"|&quot;)Intervju(?:"|&quot;) fick inget underlag\..*Protokollet är klart\./, "before the text");
+  assert.equal(noteStatus(html), "warning");
+  assert.doesNotMatch(html, /role="alert"/, "there when the page opens: not announced");
+  assert.doesNotMatch(text(html), /flow_input/, "Eneo's technical words are not shown");
+  assert.doesNotMatch(text(resultOf(shown, [], { steps, stepResults: [{ ...lost, diagnostics: [] }] })), /kontrollera resultatet/);
+  // A run with nothing to show says why.
+  assert.match(text(resultOf({ created_at: created, result: null }, [], { steps, stepResults: [lost] })), /Resultatet är tomt.*fick inget underlag/);
 });
 
 test("a sending whose state could not be read again keeps its last state, and says it could not be updated", () => {
@@ -891,6 +909,14 @@ test("Försök igen continues where the run stopped; a refusal says why and offe
     refusal: { message: "Bara den som startade körningen kan fortsätta den.", startAgain: false },
   });
   assert.match(denied, /Bara den som startade körningen/);
+
+  const gone = view({
+    onRetry: async () => undefined,
+    onChooseInput: () => undefined,
+    refusal: { message: "Filer från den förra körningen finns inte kvar hos Eneo.", startAgain: false, chooseInput: true },
+  });
+  assert.match(gone, /Välj nytt ljud/);
+  assert.doesNotMatch(gone, /Försök igen|Starta en ny körning/, "neither can read files that are gone");
   assert.doesNotMatch(denied, /Starta en ny körning/);
 
   // Eneo continues only failed runs; after a cancellation the way on is a new run.

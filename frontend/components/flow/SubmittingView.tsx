@@ -28,11 +28,15 @@ export type SubmissionState =
       percent: number | null;
       /** A recording, not a chosen file: the page says which is on its way. */
       recording?: boolean;
+      /** The chosen files in the send, all upload fields together: the page says "filerna" for several. */
+      files?: number;
       wait: RetryWait | null;
     }
   | {
       kind: "starting";
       wait: RetryWait | null;
+      /** The chosen files that went with the send (see "uploading"). */
+      files?: number;
       /** A recording being sent, and how many files it has (filesIn): it can be kept as files while Eneo does not answer. */
       recording?: { id: string; files: number } | null;
     };
@@ -98,10 +102,17 @@ export function SubmittingView({
  * for a long meeting: the page says so rather than stand at "Laddar upp" with a full bar. Not while the module has no
  * free place: it refused the bytes, and the upload is to be made again.
  */
+/** What a send carries, in the words about it: a recording, the files chosen beside it, or the chosen files alone. */
+function carried(recording: boolean, files = 1): { what: string; several: boolean } {
+  const chosen = files > 1 ? "filerna" : "filen";
+  if (!recording) return { what: chosen, several: files > 1 };
+  return files > 0 ? { what: `inspelningen och ${chosen}`, several: true } : { what: "inspelningen", several: false };
+}
+
 function stage(submission: SubmissionState): string {
   if (submission.kind === "starting") return "Startar flödet…";
   if (submission.kind !== "uploading") return "Skickar…";
-  const what = submission.recording ? "inspelningen" : "filen";
+  const { what } = carried(Boolean(submission.recording), submission.files ?? (submission.recording ? 0 : 1));
   const sent =
     submission.wait?.busySince === undefined &&
     submission.loaded != null &&
@@ -118,6 +129,7 @@ function stage(submission: SubmissionState): string {
 function Starting({ submission, onCancel }: { submission: Extract<SubmissionState, { kind: "starting" }>; onCancel: () => void }) {
   const [saveProblem, setSaveProblem] = useState(false);
   const { wait, recording } = submission;
+  const { what, several } = carried(Boolean(recording), submission.files ?? (recording ? 0 : 1));
   const saving = useSaveRecording(recording?.id ?? "", recording?.files ?? 0);
   async function save() {
     setSaveProblem(false);
@@ -127,7 +139,7 @@ function Starting({ submission, onCancel }: { submission: Extract<SubmissionStat
     <VStack gap={3} hAlign="start">
       {wait && (
         <Text as="p">
-          {recording ? "Inspelningen" : "Filen"} är uppladdad. {wait.retryAt === null ? "Flödet startar inte just nu." : "Vi försöker starta flödet igen."}
+          {what.charAt(0).toUpperCase() + what.slice(1)} är {several ? "uppladdade" : "uppladdad"}. {wait.retryAt === null ? "Flödet startar inte just nu." : "Vi försöker starta flödet igen."}
         </Text>
       )}
       <RetryNotice wait={wait} />
@@ -178,7 +190,7 @@ function UploadProgress({
       <VisuallyHidden as="p" role="status">
         {uploadMilestone(submission.percent)}
       </VisuallyHidden>
-      <RetryNotice wait={submission.wait} kept={keptNote(submission.recording ? "recording" : "file")} />
+      <RetryNotice wait={submission.wait} kept={keptNote(submission.recording ? "recording" : "file", (submission.files ?? 1) > 1)} />
       {/* The card's last row, as the run's Avbryt körningen is: what it stops, said whole. */}
       <HStack paddingBlockStart={2}>
         <Button label="Avbryt uppladdningen" variant="secondary" onClick={onCancel} />

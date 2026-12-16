@@ -5,29 +5,61 @@
 Appen bygger körningen från Eneos publicerade flödeskontrakt:
 
 1. `GET /api/v1/flows/{flowId}/run-contract/` hämtas innan användaren kör flödet.
-2. Ljudsteget väljs från `steps_requiring_input`.
-3. Filstorlek och MIME-typ valideras mot stegets `max_file_size_bytes` och `accepted_mimetypes`.
-4. Ljud laddas upp till steg-scopade runtime-endpointen: `POST /api/v1/flows/{flowId}/steps/{stepId}/runtime-files/`.
-5. Körningen startas först efter lyckad upload och skickar filen så här:
+2. Varje post i `steps_requiring_input` som tar emot filer får sin plats på sidan (`frontend/lib/upload.ts`). Ljudsteget är steget vars `input_format` är `audio`, var det än står i flödet: det får inspelningen, live-texten och den uppladdade ljudfilen. Varje annat filsteg blir ett uppladdningsfält i formuläret, i `step_order`, med flödesförfattarens `label` som namn och `description` som hjälptext. Ett flöde utan ljudsteg har bara uppladdningsfält, ett för varje filsteg.
+3. Varje fil kontrolleras mot sitt eget stegs `max_file_size_bytes` och `accepted_mimetypes`, antalet filer i ett fält mot stegets `max_files` och körningens alla filer mot kontraktets `aggregate_max_files` (`frontend/lib/flow-session.ts`). Ett steg kräver en fil om kontraktet inte säger `required: false`. Ett obligatoriskt fält utan fil sägs i formuläret innan något laddas upp.
+4. Varje fil laddas upp till sitt eget steg, ljudet först och sedan fälten i flödets ordning: `POST /api/v1/flows/{flowId}/steps/{stepId}/runtime-files/`.
+5. Körningen startas först när alla filer är uppladdade, med en post för varje steg som fick filer:
 
 ```json
 {
   "expected_flow_version": 3,
   "step_inputs": {
-    "step-id": {
-      "file_ids": ["uploaded-file-id"]
+    "audio-step-id": {
+      "file_ids": ["uploaded-audio-id"]
+    },
+    "document-step-id": {
+      "file_ids": ["uploaded-file-id-1", "uploaded-file-id-2"]
     }
   }
 }
 ```
 
-Uppladdning och start går genom `frontend/lib/submit-run.ts`, som provar om vid tillfälliga fel och startar körningen med samma idempotensnyckel vid varje försök: [Inspelaren](recording.md#uppladdning-och-nya-försök). En inspelning har en egen nyckel. För ett formulär eller en vald fil räknas nyckeln fram ur begäran och en identitet för sändningen (`frontend/lib/flow-session.ts`). Identiteten sparas i flikens utkast, med formulärets uppgifter och talarval, innan något skickas, och byts när Eneo har bekräftat körningen. Ett nytt tryck efter ett fel eller ett uteblivet svar ger samma körning så länge identiteten finns kvar och begäran är densamma: samma uppgifter, samma filer och samma publicerade version av flödet. Ett formulär utan fil gör det också efter en omladdning av fliken, eftersom identiteten och uppgifterna finns kvar i utkastet. En vald fil måste väljas igen efter en omladdning och får då ett nytt fil-id, som ingår i begäran, så då blir det en ny körning. En ny sändning av samma formulär ger en ny körning.
+Det som bara en inspelning säger om sina filer (`streamed`, `live_transcript_id` och `single_recording`) står i ljudstegets post och aldrig i ett uppladdningsfälts. "Starta en ny körning" skickar varje stegs filer från den tidigare körningen igen. Tar något steg inte längre emot dem, eller kräver ett steg filer som körningen aldrig fick, ber sidan om en ny inspelning eller nya filer i stället (`startAgainRequest` i `frontend/lib/submit-run.ts`).
+
+Ett flöde kan i Eneo ha en egen tid för uppladdade filer, kortare än körningens. När tiden har gått tar Eneo bort filerna men behåller körningen och det den skapade, och stegen som fick filerna har `runtime_input_files_removed_at`. Sidan gör då så här:
+
+- "Starta en ny körning" visas inte om någon av körningens filer är borttagen, så att en ny körning aldrig läser bara en del av underlaget.
+- "Försök igen" fungerar när stegen som är kvar inte läser de borttagna filerna. Annars svarar Eneo `flow_run_input_files_removed`, och sidan ber om en ny inspelning eller nya filer.
+- Transkriberingen går att läsa och rätta, men inte att lyssna på.
+
+Ett steg kan vara inställt i Eneos flödesbyggare på att läsa varje uppladdad fil för sig, med ett modellanrop per fil. Körningskontraktet säger inte vilka steg som gör det, så modulen visar steget som vilket uppladdningsfält som helst. Fyra saker skiljer ett sådant fält för den som bygger flödet:
+
+- Sätt `max_files` lågt. Fältet säger gränsen under sitt namn ("högst 3 filer") och tar inte emot fler; hur många filer som inte lades till står under fältet.
+- Körningen tar längre tid, eftersom filerna läses en i taget. Väntevyn visar steget som pågående men inte vilken fil det läser: Eneo säger antalet först när körningen har misslyckats.
+- Stegets försök är allt eller inget. Avbryts steget, till exempel av sin tidsgräns, läser "Försök igen" filerna från den första igen.
+- Ett valfritt fält som lämnas tomt ger en tom lista när steget också läser tidigare steg. Är filerna stegets enda underlag misslyckas körningen i stället: gör fältet obligatoriskt.
+
+Misslyckas en körning i ett uppladdningsfälts steg beskriver sidan felet med fältets namn och aldrig som ett fel i ljudet (`failedStepFiles` i `frontend/lib/run-result.ts` och `runErrorView` i `frontend/lib/run-failure.ts`). Kunde ingen text läsas (`typed_io_empty_extraction`) säger sidan om fältet fick en fil, flera filer eller lämnades tomt (har Eneo tagit bort någon av filerna sedan dess säger sidan inget antal), och vägen vidare är **Välj nya filer** tillbaka till formuläret; Eneo säger vilket steg det gäller men inte vilken fil. Har felet `details.completed_items` och `details.total_items`, och `total_items` är antalet filer steget fick, säger sidan hur många filer steget hann läsa. Eneo räknar även annat än filer på samma sätt, till exempel delarna av en lång text, och då säger sidan inget antal.
+
+Uppladdning och start går genom `frontend/lib/submit-run.ts`, som provar om vid tillfälliga fel och startar körningen med samma idempotensnyckel vid varje försök: [Inspelaren](recording.md#uppladdning-och-nya-försök). En inspelning har en egen nyckel. För ett formulär eller en vald fil räknas nyckeln fram ur begäran och en identitet för sändningen (`frontend/lib/flow-session.ts`). Identiteten sparas i flikens utkast, med formulärets uppgifter och talarval, innan något skickas, och byts när Eneo har bekräftat körningen. Ett nytt tryck efter ett fel eller ett uteblivet svar ger samma körning så länge identiteten finns kvar och begäran är densamma: samma uppgifter, samma filer och samma publicerade version av flödet. Ett formulär utan fil gör det också efter en omladdning av fliken, eftersom identiteten och uppgifterna finns kvar i utkastet. Valda filer, ljudfilen och uppladdningsfältens, finns bara i fliken: de måste väljas igen efter en omladdning och får då nya fil-id, som ingår i begäran, så då blir det en ny körning. En ny sändning av samma formulär ger en ny körning.
 
 Formulärets värden skickas som `input_payload_json`. Ett formulärfält kan i Eneos flödesbyggare få rollen `run_label` (ett textfält, "Namnge körningen efter fältet") eller `run_date` (ett datumfält). Eneo sätter då körningens `run_label` och `run_date` från fälten när körningen skapas, och dokumenten den skapar heter efter dem: `Styrelsemöte 2026-09-22.docx` i stället för flödets namn och startdagen. Listan över tidigare körningar (`GET …/runs/?mine=true`) har båda, och appen visar körningen med namn och datum utan att läsa varje körnings detaljer. Appen skickar själv ingen `run_label`.
 
 Webbläsaren anropar alltid modulens `/api/eneo/...`; vilka rutter som släpps igenom står i [API-referens](api-referens.md) och reglerna i [Backend](backend.md#tillåtelselistan-för-eneo-anrop).
 
+En körning kan bli klar fast ett steg saknade något det skulle läsa. Eneo markerar då steget i `diagnostics` (`GET …/runs/{runId}/steps/`). Resultatsidan visar varningen "Klar, men kontrollera resultatet" ovanför resultatet, med stegets namn, och samma besked under steget i "Hur resultatet togs fram" (`frontend/lib/input-loss.ts`). Tre koder ger varningen, samma som på Eneos egen körningssida:
+
+| Kod | Vad som hände |
+|---|---|
+| `empty_flow_input` | Körningen startade utan text eller filer till steget, till exempel för att ett valfritt fält lämnades tomt. |
+| `empty_prior_step_input` | Det tidigare steget gav ingen text. |
+| `runtime_input_source_text_unavailable` | En uppladdad fil hade ingen läsbar text, till exempel en skannad PDF. Resultatet bygger inte på den filen. |
+
+Övriga koder i `diagnostics` visas inte.
+
 En körning vars resultat går till flödets mottagare (`result.kind` är `outbound_http`) kan bli klar innan mottagaren har bekräftat resultatet. Appen läser då `GET …/runs/{runId}/status/` (`result_delivery`, `frontend/lib/follow-run.ts`) så länge utskicket är `sending` eller `retry_scheduled`, och läser inte körningens detaljer igen.
+
+Ett dokument utan egen text på sidan förhandsvisas med texten som stegets modell skrev (`fileText` i `frontend/lib/run-files.ts`). Ett Word- eller PDF-steg kan ha diagram i den texten, som kodblock märkta `chart`. Eneo ritar dem som bilder i filen. Sidan ritar inga diagram: den skriver diagrammets namn, att bilden finns i filen och samma tabell med siffror som filen har (`frontend/lib/chart-blocks.ts`). Har steget valt bort tabellen (`"table": false`) visas bara namnet.
 
 ## Granskning och talarmappning
 

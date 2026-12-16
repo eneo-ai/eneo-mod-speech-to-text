@@ -15,7 +15,8 @@ import type { FlowRunPublic, FlowRunStep, RunContract } from "@/lib/api";
 import { formatRelativeDate } from "@/lib/format";
 import { transcriptFileName, type ResultFileView } from "@/lib/run-files";
 import { runOutcome, type StepView } from "@/lib/run-progress";
-import { liveFallbackNotice, outputWords, runOutput, type RunErrorView } from "@/lib/run-result";
+import type { RunErrorView } from "@/lib/run-failure";
+import { liveFallbackNotice, outputWords, runOutput } from "@/lib/run-result";
 import { CopyButton } from "./CopyButton";
 import { ResultFiles } from "./ResultFiles";
 import { RunTranscript } from "./RunTranscript";
@@ -46,6 +47,7 @@ export function RunFailure({
   onStartAgain,
   onChooseInput,
   contract = null,
+  inputWords = { choose: "Välj nytt ljud", same: "samma ljud" },
 }: {
   flowId: string;
   flowName: string;
@@ -57,8 +59,8 @@ export function RunFailure({
   showTranscript?: boolean;
   /** Why the last new run did not start. */
   error?: string | null;
-  /** Why Eneo would not continue the run, and whether a new run is the way on. */
-  refusal?: { message: string; startAgain: boolean } | null;
+  /** Why Eneo would not continue the run, and whether a new run, or new input, is the way on. */
+  refusal?: { message: string; startAgain: boolean; chooseInput?: boolean } | null;
   /** Eneo continues the failed run where it stopped; absent when the input itself has to change. */
   onRetry?: () => Promise<void> | void;
   /** A new run with the same audio and details: after a cancellation, or when Eneo cannot continue. */
@@ -67,16 +69,18 @@ export function RunFailure({
   onChooseInput?: () => void;
   /** The flow's run contract: what a run of its version without a result makes (`runOutput`). */
   contract?: RunContract | null;
+  /** What the ways on call the run's input (failureInputWords): audio, files, or both. */
+  inputWords?: { choose: string; same: string };
 }) {
   const { leaveFirst } = useContext(LeaveContext);
   const wayOnId = useId();
   const cancelled = runOutcome(run.status) === "cancelled";
-  // A refusal that a new run answers leaves no point in asking Eneo again.
-  const offerRetry = Boolean(onRetry) && !refusal?.startAgain;
+  // A refusal that a new run or new input answers leaves no point in asking Eneo again.
+  const offerRetry = Boolean(onRetry) && !refusal?.startAgain && !refusal?.chooseInput;
   const offerStartAgain = Boolean(onStartAgain) && (cancelled || Boolean(refusal?.startAgain));
-  // The way back to a new recording or file: when the input itself has to change, and after a cancellation, which the
-  // person chose (with a new run of the same audio beside it, the filled one).
-  const offerChooseInput = Boolean(onChooseInput) && (Boolean(failure?.inputMustChange) || cancelled);
+  // The way back to a new recording or file: when the input itself has to change or Eneo has removed it, and after a
+  // cancellation, which the person chose (with a new run of the same audio beside it, the filled one).
+  const offerChooseInput = Boolean(onChooseInput) && (Boolean(failure?.inputMustChange) || cancelled || Boolean(refusal?.chooseInput));
   const heading = usePhaseHeading(`${cancelled ? "Avbruten" : "Misslyckades"} · ${flowName}`);
   const fallback = liveFallbackNotice(stepResults);
   const [retrying, setRetrying] = useState(false);
@@ -139,7 +143,7 @@ export function RunFailure({
               <ActionRow align="start">
                 {offerChooseInput && (
                   <Button
-                    label="Välj nytt ljud"
+                    label={inputWords.choose}
                     variant={offerStartAgain ? "secondary" : "primary"}
                     size="lg"
                     icon={<Icon icon={Upload} size="sm" color="inherit" />}
@@ -170,7 +174,7 @@ export function RunFailure({
             )}
             {offerStartAgain && (
               <Text as="p" type="supporting" id={`${wayOnId}s`} data-measure>
-                En ny körning använder samma ljud och uppgifter och gör om alla steg.
+                En ny körning använder {inputWords.same} och uppgifter och gör om alla steg.
               </Text>
             )}
             {/* What the run did finish stays last on the page (RunTranscript below): the way to it, which takes the focus

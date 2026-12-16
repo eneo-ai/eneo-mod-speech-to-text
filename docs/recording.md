@@ -64,6 +64,8 @@ Den flik som spelar in, skickar eller tar bort en inspelning håller ett lås (W
 
 Innan en del når flödets största filstorlek startar nästa del på samma mikrofon. När flödets sista fil är full stoppas inspelningen med ett meddelande, och allt som spelats in finns kvar. Delarna skickas i ordning som filer i samma körning, med inspelningens egen idempotensnyckel, så att två flikar som skickar samma inspelning ger en enda körning.
 
+Har flödet uppladdningsfält ([Eneo-integration](eneo-integration.md#så-byggs-en-körning)) skickas deras filer med inspelningen, efter delarna och till sina egna steg. Ett obligatoriskt fält utan fil stoppar sändningen innan något laddas upp, och inspelningen finns kvar. Fältens filer finns bara i fliken: efter en omladdning finns inspelningen kvar på enheten, men filerna måste väljas igen.
+
 ### Uppladdning och nya försök
 
 | Läge | Vad appen gör |

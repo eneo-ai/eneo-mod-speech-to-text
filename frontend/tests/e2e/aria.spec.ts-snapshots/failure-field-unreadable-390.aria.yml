@@ -1,0 +1,28 @@
+- main:
+  - paragraph: Möte med bilagor till protokoll
+  - status
+  - heading "Dokumentet kunde inte skapas" [level=1]
+  - paragraph: /Startad i dag \d+:\d+/
+  - note: Steg 1, Läs bilagorna Ingen text kunde läsas ur minst en av filerna i fältet Bilagor. Varje fil behöver innehålla läsbar text. Eneo säger inte vilken fil det gäller. Titta efter vad som hann bli klart innan du försöker igen, eller kontakta den som ansvarar för Eneo i din verksamhet och uppge körnings-ID:t.
+  - button "Välj nya filer":
+    - text: ""
+    - status
+  - button "Spara ljudfil":
+    - text: ""
+    - status
+  - region "Stegen":
+    - heading "Stegen" [level=2]
+    - list "Flödets steg":
+      - listitem: Läs bilagorna Misslyckades
+      - listitem: Transkribera Kördes inte
+      - listitem: Skriv protokollet Kördes inte
+  - separator
+  - region "Behöver du hjälp?":
+    - heading "Behöver du hjälp?" [level=2]
+    - paragraph: Kontakta den som ansvarar för Eneo i din verksamhet och uppge körnings-ID:t.
+    - text: Körnings-ID
+    - code: 9505c211-dab6-4a8f-9bcd-588dc3ef3e55
+    - button "Kopiera körnings-ID":
+      - text: ""
+      - status
+    - button "Visa teknisk information"

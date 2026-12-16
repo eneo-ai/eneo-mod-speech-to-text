@@ -212,10 +212,10 @@ test("Ladda upp says what the flow takes in plain words, and a chosen file shows
     max_file_size_bytes: 200 * 1024 * 1024,
     accepted_mimetypes: ["audio/mpeg", "audio/wav", "audio/x-m4a", "audio/webm"],
   };
-  const empty = renderToStaticMarkup(createElement(UploadPanel, { step, file: null, audio: true, inputRef: null, onChoose: noop }));
+  const empty = renderToStaticMarkup(createElement(UploadPanel, { step, file: null, inputRef: null, onChoose: noop }));
   assert.match(empty, /Flödet tar emot MP3, WAV, M4A och WebM, högst 200\u00a0MB\./);
   const timed = renderToStaticMarkup(
-    createElement(UploadPanel, { step: { ...step, max_duration_seconds: 5 * 3_600 }, file: null, audio: true, inputRef: null, onChoose: noop }),
+    createElement(UploadPanel, { step: { ...step, max_duration_seconds: 5 * 3_600 }, file: null, inputRef: null, onChoose: noop }),
   );
   assert.match(timed, /Flödet tar emot MP3, WAV, M4A och WebM, högst 200\u00a0MB och 5\u00a0h\./);
   assert.doesNotMatch(empty.replace(/<input[^>]*>/, ""), /audio\//, "the chooser's accept list is the only place types show");
@@ -224,7 +224,7 @@ test("Ladda upp says what the flow takes in plain words, and a chosen file shows
     createElement(UploadPanel, {
       step,
       file: { blob: new Blob(["x".repeat(1_300_000)]), filename: "mote.mp3", durationMs: 32 * 60_000 },
-      audio: true,
+     
       inputRef: null,
       onChoose: noop,
     }),

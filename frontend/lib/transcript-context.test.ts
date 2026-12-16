@@ -59,6 +59,15 @@ test("a real transcription without segments reaches the result page: its text, i
   assert.deepEqual(urls.filter((url) => url.includes("transcript-source")), [], "Eneo said it has no segments");
 });
 
+test("a transcript whose audio Eneo has removed is read without a player, though it still names the files", async (t) => {
+  stubEneo(t);
+  const step = { ...structuredClone(realSteps[0]), runtime_input_files_removed_at: "2026-12-15T09:00:00Z" };
+  const ctx = await loadTranscriptContext({ flowId: FLOW, runId: RUN, steps: [step] });
+  assert.deepEqual(ctx.fileIds, []);
+  assert.match(ctx.segments[0].text, /^Välkomna till nämndens möte/);
+  assert.equal(ctx.correctionProblem, null);
+});
+
 test("a run whose words the flow's service could not time says so; one that chose no service says nothing", async (t) => {
   stubEneo(t);
   const timed = (wordTiming: unknown) => {

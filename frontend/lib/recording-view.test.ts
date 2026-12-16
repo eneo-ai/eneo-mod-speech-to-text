@@ -14,6 +14,7 @@ import {
   recordingAnnouncement,
   recordingNotices,
   stopLine,
+  uploadsSummary,
 } from "./recording-view";
 import { FlowSession } from "./flow-session";
 import { openRecordingStore } from "./recording-store";
@@ -242,6 +243,20 @@ test("the details collapse to one line that names what is filled in", () => {
   assert.equal(detailsSummary(fields, { deltagare: [] }), "Deltagare, Mötets namn, Datum: inte ifyllda");
   assert.equal(detailsSummary(fields.slice(0, 1), {}), "Deltagare: inga tillagda");
   assert.equal(detailsSummary(fields.slice(1, 2), { motesnamn: " " }), "Mötets namn: inget ifyllt");
+});
+
+test("the folded details name each upload field with what it holds: a lone file by name, several by their number", () => {
+  const fields = [
+    { stepId: "underlag", label: "Underlag" },
+    { stepId: "asi", label: "ASI" },
+    { stepId: "bilagor", label: "Bilagor" },
+  ];
+  const file = (filename: string) => ({ filename });
+  assert.equal(
+    uploadsSummary(fields, { underlag: [file("utredning.pdf"), file("samtal.pdf")], asi: [file("asi.pdf")] }),
+    "Underlag: 2 filer · ASI: asi.pdf · Bilagor: inga filer",
+  );
+  assert.equal(uploadsSummary([], {}), "");
 });
 
 test("pause excludes time: the timer counts only recorded time", async () => {
