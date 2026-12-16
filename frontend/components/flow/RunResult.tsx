@@ -23,6 +23,7 @@ import { participantsOf } from "@/lib/participants";
 import { detailRows, detailsSummary } from "@/lib/recording-view";
 import type { Playback } from "@/lib/playback";
 import { rememberPosition } from "@/lib/playback-position";
+import { withChartsAsText } from "@/lib/chart-blocks";
 import { fileText, runFileName, transcriptFileName, type ResultFileView } from "@/lib/run-files";
 import { ofContractVersion, type StepView } from "@/lib/run-progress";
 import { deliveryView, liveFallbackNotice, outputWords, resultFileIds, runOutput, runResultView } from "@/lib/run-result";
@@ -146,8 +147,9 @@ export function RunResult({
   const resultIds = resultFileIds(run.result);
   const primary = files.find((file) => file.available && resultIds.includes(file.fileId)) ?? null;
   const others = files.filter((file) => file !== primary);
-  // A document that is only its file shows what the file says under it.
-  const preview = !text && primary ? fileText(primary, stepResults) : null;
+  // A document that is only its file shows what the file says under it; a chart in it is a picture only there.
+  const inFile = !text && primary ? fileText(primary, stepResults) : null;
+  const preview = inFile && withChartsAsText(inFile);
   const { transcript, confirmedWords, editing } = useRunTranscript(flowId, run.id, stepResults, showTranscript, savedCorrections);
   const hasDocument = Boolean(text || files.length);
   const offer =
