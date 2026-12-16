@@ -159,20 +159,21 @@ export interface FailedStepFiles {
 
 /**
  * What the step a run failed at was given, read from the run's own steps (Eneo lists every step of a run, also one that
- * never ran, with the files it was started with) and the run's version of the contract. Null when the error names no
- * step, or the run's steps do not list it: nothing is then said of its files.
+ * never ran, with the files it was started with) and the run's version of the contract. An error always has its step's
+ * order but not always its id, so the order finds the step where there is none. Null when the error names no step, or the
+ * run's steps do not list it: nothing is then said of its files.
  */
 export function failedStepFiles(
-  error: Pick<FlowRunError, "step_id"> | null | undefined,
+  error: Pick<FlowRunError, "step_id" | "step_order"> | null | undefined,
   contract: RunContract | null,
   steps: readonly FlowRunStep[],
 ): FailedStepFiles | null {
-  const stepId = error?.step_id;
-  const failed = steps.find((step) => step.step_id === stepId);
-  if (!stepId || !failed) return null;
+  if (!error?.step_id && error?.step_order == null) return null;
+  const failed = steps.find((step) => (error.step_id ? step.step_id === error.step_id : step.step_order === error.step_order));
+  if (!failed) return null;
   const given = inputFilesRemoved([failed]) ? null : (runInputFiles([failed])[0]?.fileIds.length ?? 0);
   const fields = uploadFieldSteps(contract);
-  const field = fields.find((step) => step.step_id === stepId);
+  const field = fields.find((step) => step.step_id === failed.step_id);
   return { given, field: field ? uploadFieldLabel(field, fields) : null };
 }
 

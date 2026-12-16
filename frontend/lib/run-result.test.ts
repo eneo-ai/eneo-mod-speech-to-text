@@ -192,6 +192,15 @@ test("what a failed step was given is read from the run's own steps, and its upl
   }
 });
 
+test("a failure that names its step by order alone, as Eneo often does, is still its field's and not the audio's", () => {
+  const steps = [{ ...given("step-audio", 1), step_order: 2 }, { ...given("step-journal", 1), step_order: 3 }];
+  assert.deepEqual(failedStepFiles(runError({ step_id: null, step_order: 3 }), withFields, steps), { given: 1, field: "Journalanteckningar" });
+  assert.deepEqual(failedStepFiles(runError({ step_order: 2 }), withFields, steps), { given: 1, field: null });
+  assert.equal(failedStepFiles(runError({ step_id: null, step_order: 9 }), withFields, steps), null, "an order the run's steps do not have");
+  assert.equal(failedStepFiles(runError({ step_id: null, step_order: null }), withFields, [given("step-journal", 1)]), null, "neither: no step without an order is taken for it");
+  assert.equal(failedStepFiles(runError({ step_id: "step-summary", step_order: 3 }), withFields, steps), null, "an id that is there decides");
+});
+
 test("the input has to change for the codes that say the flow could not use it, and for no other", () => {
   for (const code of ["typed_io_transcription_empty", "typed_io_empty_extraction", "typed_io_audio_exceeds_limit", "typed_io_transcript_too_large", "typed_io_input_too_large", "typed_io_input_exceeds_model_window"]) {
     assert.equal(inputMustChange(runError({ code })), true, code);
