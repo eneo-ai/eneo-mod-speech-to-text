@@ -29,6 +29,8 @@ Webbläsaren anropar alltid modulens `/api/eneo/...`; vilka rutter som släpps i
 
 En körning vars resultat går till flödets mottagare (`result.kind` är `outbound_http`) kan bli klar innan mottagaren har bekräftat resultatet. Appen läser då `GET …/runs/{runId}/status/` (`result_delivery`, `frontend/lib/follow-run.ts`) så länge utskicket är `sending` eller `retry_scheduled`, och läser inte körningens detaljer igen.
 
+Ett dokument utan egen text på sidan förhandsvisas med texten som stegets modell skrev (`fileText` i `frontend/lib/run-files.ts`). Ett Word- eller PDF-steg kan ha diagram i den texten, som kodblock märkta `chart`. Eneo ritar dem som bilder i filen. Sidan ritar inga diagram: den skriver diagrammets namn, att bilden finns i filen och samma tabell med siffror som filen har (`frontend/lib/chart-blocks.ts`). Har steget valt bort tabellen (`"table": false`) visas bara namnet.
+
 ## Granskning och talarmappning
 
 Ett publicerat flöde kan ha steg med `review_policy` som pausar körningen i status `awaiting_review`. Appen följer körningen (`GET …/runs/{runId}/status/`, `frontend/lib/follow-run.ts`) och hämtar då den aktiva checkpointen. Talarmappning är en sådan checkpoint (`review_mode = "edit"`, stegtypen `output_mode = "speaker_mapping"`): användaren väljer en deltagare per talare i "Namnge talarna", och "Spara namnen" skickar mappningen som stegets output (`edited_value` är alltid stegets output i sig, aldrig payload-kuvertet). Sidans "Godkänn och fortsätt" anropar sedan `approve` och `resume` (med `Idempotency-Key`) och appen fortsätter följa körningen. Granskningen är ett byggalternativ och av i en publicerad image ([Drift](operations.md#miljövariabler)).

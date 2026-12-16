@@ -1447,6 +1447,59 @@ test("a long text in one paragraph shows its first part too, cut between two wor
   assert.equal(article.textContent, paragraph);
 });
 
+test("a long file text is never cut inside a table's row, nor between its heading and its first row", async () => {
+  const before = (length: number) => "ord ".repeat(length / 4);
+  const row = (n: number) => `| Kommun nummer ${n} | ${n} | ${n} |`;
+  const table = ["| Kommun i länet | 2024 | 2025 |", "| --- | ---: | ---: |", ...Array.from({ length: 60 }, (_, i) => row(i + 1))].join("\n");
+  // The bound falls in a row, in the heading, and in the rule under it.
+  for (const [length, rows] of [[600, "some"], [1_380, "none"], [1_356, "none"]] as const) {
+    const view = await document_({ text: null, file: pdf, preview: `${before(length).trim()}\n\n${table}` });
+    const preview = previewOf(view.container)!;
+    assert.ok(button(preview, "Visa hela texten"), String(length));
+    const shown = [...preview.querySelectorAll("tbody tr")].map((tr) => [...tr.children].map((cell) => cell.textContent));
+    assert.equal(shown.length > 0, rows === "some", `${length}: ${shown.length} rows`);
+    for (const [at, cells] of shown.entries()) assert.deepEqual(cells, [`Kommun nummer ${at + 1}`, `${at + 1}`, `${at + 1}`]);
+    assert.doesNotMatch(preview.querySelector("article")?.textContent ?? "", /\|/, `${length}: no table as plain text`);
+    await view.unmount();
+  }
+});
+
+test("a chart in the document is named with its figures in a table, never shown as the JSON the step wrote", async (t) => {
+  const { createElement } = await import("react");
+  const { RunResult } = await import("../components/flow/RunResult");
+  const original = globalThis.fetch;
+  t.after(() => void (globalThis.fetch = original));
+  globalThis.fetch = (async () => Response.json([])) as typeof fetch;
+  const chart = { type: "bar", title: "Befolkning", x_label: "Kommun", labels: ["Sundsvall"], series: [{ name: "2025", values: [800] }] };
+  const view = await mount(
+    await asPerson(createElement(RunResult, {
+      flowId: "flow-1",
+      flowName: "Nämndmöte till rapport",
+      run: {
+        id: "run-1", flow_id: "flow-1", status: "completed", revision: 1, finished_at: "2026-09-24T09:02:00Z",
+        result: { kind: "artifact", files: [{ file_id: "file-1", name: pdf.name, mimetype: "application/pdf" }] },
+      } as never,
+      steps: [],
+      stepResults: [
+        {
+          id: "r1", step_id: "step-chart", step_order: 1, status: "completed", model_parameters_json: { model_id: "m" },
+          output_payload_json: { text: `# Rapport\n\n\`\`\`chart\n${JSON.stringify(chart)}\n\`\`\`\n\nSlut.` },
+        },
+      ],
+      files: [{ ...pdf, stepId: "step-chart" }],
+      showTranscript: false,
+      onNewRecording: () => undefined,
+      onRegenerated: () => undefined,
+    })),
+  );
+  await view.act(async () => new Promise<void>((resolve) => setTimeout(resolve, 30)));
+  const preview = previewOf(view.container)!;
+  assert.match(preview.textContent ?? "", /Diagram: Befolkning\. Bilden finns i filen\./);
+  assert.deepEqual([...preview.querySelectorAll("th, td")].map((cell) => cell.textContent), ["Kommun", "2025", "Sundsvall", "800"]);
+  assert.ok(!preview.querySelector("pre"), "no code block");
+  assert.doesNotMatch(preview.textContent ?? "", /"type"|series/);
+});
+
 test("the document is the file Eneo names as the run's result, not the first file any step made", async (t) => {
   const { createElement } = await import("react");
   const { RunResult } = await import("../components/flow/RunResult");

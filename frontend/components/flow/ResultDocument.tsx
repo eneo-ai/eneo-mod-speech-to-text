@@ -29,17 +29,22 @@ const LEAD_MAX_CHARS = 1_400;
 /** Less than this left after the first part is shown with it: a disclosure for a few lines is not worth a press. */
 const REST_CHARS = 400;
 
+const TABLE_ROW = /^ {0,3}\|/;
+const TABLE_RULE = /^ {0,3}\|[\s:|-]*-[\s:|-]*$/;
+
 /**
  * A long text's first part, outside a fenced block so it renders as the start of the whole: its blocks up to a
  * blank line between LEAD_CHARS and LEAD_MAX_CHARS, else up to the last line end or space before LEAD_MAX_CHARS,
- * with an ellipsis when that falls inside a line. Null when the text is short enough to show as it is.
+ * with an ellipsis when that falls inside a line. A table is cut only between two rows, with one at least under its
+ * heading: half a row would read as a whole one. Null when the text is short enough to show as it is.
  */
 function firstPart(text: string): string | null {
   let fence = "";
   let offset = 0;
   let cut = 0;
   let inLine = false;
-  for (const line of text.split("\n")) {
+  const lines = text.split("\n");
+  for (const [index, line] of lines.entries()) {
     if (offset > LEAD_MAX_CHARS) break;
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
     const toggles = Boolean(marker && (!fence || (marker[0] === fence[0] && marker.length >= fence.length)));
@@ -51,7 +56,9 @@ function firstPart(text: string): string | null {
     if (!fence) {
       // Outside a fence after this line: its end, or a paragraph's last space before the bound, is a cut.
       const room = LEAD_MAX_CHARS - offset;
-      const end = line.length <= room ? line.length : toggles ? -1 : line.lastIndexOf(" ", room);
+      const row = TABLE_ROW.test(line);
+      const heading = row && (TABLE_RULE.test(line) || TABLE_RULE.test(lines[index + 1] ?? ""));
+      const end = heading ? -1 : line.length <= room ? line.length : toggles || row ? -1 : line.lastIndexOf(" ", room);
       if (end > 0) [cut, inLine] = [offset + end, end < line.length];
     }
     offset += line.length + 1;
