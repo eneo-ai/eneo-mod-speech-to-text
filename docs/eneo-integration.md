@@ -27,6 +27,16 @@ Formulärets värden skickas som `input_payload_json`. Ett formulärfält kan i 
 
 Webbläsaren anropar alltid modulens `/api/eneo/...`; vilka rutter som släpps igenom står i [API-referens](api-referens.md) och reglerna i [Backend](backend.md#tillåtelselistan-för-eneo-anrop).
 
+En körning kan bli klar fast ett steg saknade något det skulle läsa. Eneo markerar då steget i `diagnostics` (`GET …/runs/{runId}/steps/`). Resultatsidan visar varningen "Klar, men kontrollera resultatet" ovanför resultatet, med stegets namn, och samma besked under steget i "Hur resultatet togs fram" (`frontend/lib/input-loss.ts`). Tre koder ger varningen, samma som på Eneos egen körningssida:
+
+| Kod | Vad som hände |
+|---|---|
+| `empty_flow_input` | Körningen startade utan text eller filer till steget, till exempel för att ett valfritt fält lämnades tomt. |
+| `empty_prior_step_input` | Det tidigare steget gav ingen text. |
+| `runtime_input_source_text_unavailable` | En uppladdad fil hade ingen läsbar text, till exempel en skannad PDF. Resultatet bygger inte på den filen. |
+
+Övriga koder i `diagnostics` visas inte.
+
 En körning vars resultat går till flödets mottagare (`result.kind` är `outbound_http`) kan bli klar innan mottagaren har bekräftat resultatet. Appen läser då `GET …/runs/{runId}/status/` (`result_delivery`, `frontend/lib/follow-run.ts`) så länge utskicket är `sending` eller `retry_scheduled`, och läser inte körningens detaljer igen.
 
 ## Granskning och talarmappning

@@ -494,6 +494,8 @@ export interface FlowRunStep {
   live_fallback_reason?: LiveFallbackReason | null;
   /** The model that wrote the step's transcript, or that the step chose to write it when live_fallback_reason is set. */
   transcript_model_name?: string | null;
+  /** What Eneo noted of the step; `message` is technical and in English (the words a person reads: lib/input-loss.ts). */
+  diagnostics?: { code: string; message: string; severity?: "info" | "warning" | "error" }[];
   [k: string]: unknown;
 }
 

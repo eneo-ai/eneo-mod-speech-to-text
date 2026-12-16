@@ -25,7 +25,7 @@ export interface StepView {
   state: StepState;
   /** The step reads the recording, so while it runs it is transcribing. */
   transcribes: boolean;
-  /** What a step that stops for the person will ask of them, said while it is still ahead. */
+  /** What a step that stops for the person will ask of them, said while it is still ahead; on a finished run what the step lost (lib/input-loss). */
   note: string | null;
 }
 

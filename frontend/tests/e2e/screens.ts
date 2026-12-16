@@ -1369,6 +1369,16 @@ export const STATES: State[] = [
     },
   },
   {
+    // A finished run whose step lost what it was to read: the notice over the document, and the sentence under the step.
+    name: "result-input-loss",
+    go: async (page) => {
+      await run(page, ids.runs.inputLoss);
+      await expect(page.getByRole("note").filter({ hasText: "Klar, men kontrollera resultatet" })).toBeVisible();
+      await page.getByRole("button", { name: /Hur resultatet togs fram/ }).click();
+      await expect(page.getByRole("list", { name: "Flödets steg" }).getByText("hade ingen läsbar text")).toBeVisible();
+    },
+  },
+  {
     name: "result-pdf-preview-whole",
     go: async (page) => {
       await run(page, ids.runs.pdfLong);
