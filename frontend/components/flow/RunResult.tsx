@@ -15,6 +15,7 @@ import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { inputFileAudioUrl, type FlowRunPublic, type FlowRunStep, type ResultDelivery, type RunContract } from "@/lib/api";
 import { savedSets, type SavedCorrections } from "@/lib/follow-run";
 import { browserStorage } from "@/lib/browser-storage";
+import { inputLossNotice, withInputLoss } from "@/lib/input-loss";
 import { useDock } from "@/lib/dock";
 import { useNarrowerThan } from "./useRoomInRow";
 import { useWorkspace } from "@/lib/workspace";
@@ -140,6 +141,7 @@ export function RunResult({
   const text = shown?.trim() ? shown : null;
   const empty = !toReceiver && !text && files.length === 0;
   const fallback = liveFallbackNotice(stepResults);
+  const lost = inputLossNotice(steps, stepResults);
   const heading = usePhaseHeading(empty ? `Resultatet är tomt · ${flowName}` : `Klart · ${flowName}`);
   const finished = run.finished_at ?? run.created_at;
   // The document's file is the result's own (Eneo's run.result, not any step's file) that can be fetched; any other
@@ -330,6 +332,8 @@ export function RunResult({
           <Banner status={sent.state ? SENDING_STATUS[sent.state] : "info"} role="note" collapsible={false} title={sent.note} />
         </>
       )}
+      {/* Before the document it is about: the run is done, but a step lacked what it was to read. A note, as the sending's. */}
+      {lost && <Banner status="warning" role="note" collapsible={false} title={lost.title} description={lost.description} />}
       {empty && (
         <VStack gap={3}>
           <Text as="p">Körningen blev klar, men flödet gav inget att visa.</Text>
@@ -362,7 +366,7 @@ export function RunResult({
           transcript's own actions would fold into their menu for it. */}
       <SaveRunRecording flowId={flowId} runId={run.id} steps={steps} stepResults={stepResults} />
       {metaStacked && <HStack>{newRun}</HStack>}
-      <StepDetails steps={steps} version={run.flow_version} className={styles.steps} />
+      <StepDetails steps={withInputLoss(steps, stepResults)} version={run.flow_version} className={styles.steps} />
     </>
   );
   const transcriptColumn = showTranscript && (

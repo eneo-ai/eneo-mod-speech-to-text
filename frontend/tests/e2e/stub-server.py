@@ -47,6 +47,7 @@ Runs the page can open with ?run=<id> (runs.<name>):
   corrected     finished like done, its transcript corrected after the document
   pdf           finished, the document only its PDF, previewed from the step's text
   pdfLong       like pdf, a document long enough to fold
+  inputLoss     finished like done, a file its report was to read without readable text
   long          finished like done, its transcript a meeting of about two hours (2,000 passages, three speakers)
 The paused review run has a passage split off to a third speaker, and its
 checkpoint keeps the naming step's own proposal (original_payload_json).
@@ -419,6 +420,9 @@ RUNS = {
     RUN["fileText"]: dict(DONE, result={"kind": "file_backed_text", "preview": REPORT, "file": TEXT_FILE}, result_files=[TEXT_FILE]),
     # Finished like done, its report with a table.
     RUN["table"]: dict(DONE, steps=[TRANSCRIBE_STEP, dict(REPORT_STEP, output_payload_json={"text": TABLE_REPORT})]),
+    # Finished like done, though a file had no text to read: Eneo completes the run and marks the step.
+    RUN["inputLoss"]: dict(DONE, steps=[TRANSCRIBE_STEP, dict(REPORT_STEP, diagnostics=[
+        {"code": "runtime_input_source_text_unavailable", "message": "Step 2: source 1 has no extracted text.", "severity": "warning"}])]),
     RUN["plain"]: {"status": "completed", "result": {"kind": "inline_text", "text": "Protokollet är klart."},
                   "steps": [dict(REPORT_STEP, step_id=AUDIO_STEP_ID, input_payload_json={})], "step_status": ["completed", "completed"]},
     RUN["failed"]: {"status": "failed", "steps": [TRANSCRIBE_STEP], "step_status": ["completed", "failed"],
