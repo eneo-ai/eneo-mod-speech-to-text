@@ -1,0 +1,11 @@
+/* An upload field's chosen files, as rows under the field: a rule between two, none around them (the working card has
+   its own edge). A file's name takes the row's width and wraps; its Ta bort keeps its place at the row's end. */
+.files > li + li {
+  border-block-start: var(--border-width) solid var(--color-border);
+}
+
+.file {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  padding-inline: 0;
+}

@@ -8,7 +8,7 @@ import { readInputFileAudio, type FlowRunStep } from "@/lib/api";
 import { asOneFile, downloadBlob } from "@/lib/download";
 import type { Problem } from "@/lib/flow-session";
 import type { NamedBlob } from "@/lib/zip";
-import { runInputFiles } from "@/lib/run-files";
+import { runRecordingFiles } from "@/lib/run-files";
 import type { StepView } from "@/lib/run-progress";
 import { saveLabel } from "@/components/save-recording";
 import { ProblemAlert } from "./ProblemAlert";
@@ -19,7 +19,7 @@ import { useFileAccess, waiting } from "./useFileAccess";
 /**
  * "Spara ljudfil": a run's recording as Eneo has it, in one press, whatever became of the run; the device's copy is
  * gone once Eneo took the run. Only a step its own version reads as audio gave a recording (`steps`, from the run's own
- * graph); a document is not offered as one, and a run given none offers nothing.
+ * graph), whichever of the run's steps that is; a document is not offered as one, and a run given none offers nothing.
  *
  * One file is asked for first and saved as the browser streams it, so that a file Eneo no longer has is said in words.
  * The parts of a recording are read into the page and saved together in a zip, since a browser may block a second
@@ -40,9 +40,9 @@ export function SaveRunRecording({
   /** As the page's other quiet actions have theirs, so that their words start on one edge. */
   iconSize?: "sm" | "md";
 }) {
-  const given = runInputFiles(stepResults);
-  const recording = given && steps.some((step) => step.order === given.step.step_order && step.transcribes);
-  return recording ? <SaveFiles flowId={flowId} runId={runId} fileIds={given.fileIds} iconSize={iconSize} /> : null;
+  // The step that transcribes, wherever it stands: a flow's documents may be given to a step before it.
+  const fileIds = runRecordingFiles(stepResults, steps);
+  return fileIds.length > 0 ? <SaveFiles flowId={flowId} runId={runId} fileIds={fileIds} iconSize={iconSize} /> : null;
 }
 
 function SaveFiles({ flowId, runId, fileIds, iconSize }: { flowId: string; runId: string; fileIds: readonly string[]; iconSize: "sm" | "md" }) {

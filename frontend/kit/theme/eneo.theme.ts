@@ -176,6 +176,9 @@ export const eneoTheme = defineTheme({
     selector: {base: {':focus-within': fieldFocusRing, lineHeight: '1.25rem'}},
     typeahead: {base: {':focus-within': fieldFocusRing}},
     tokenizer: {base: {':focus-within': fieldFocusRing}},
+    // An upload field (drop zone or button): the design system only recolours its border, which is no ring beside the
+    // other fields'.
+    'file-input': {base: {':focus-within': fieldFocusRing}},
     // The radio rows of a menu show no focus at all (a plain row tints, a radio row does not).
     'dropdown-menu-item': {base: {':focus-visible': rowFocusRing}},
     // A long compound word or e-mail address wraps inside its row instead of being cut off by it.

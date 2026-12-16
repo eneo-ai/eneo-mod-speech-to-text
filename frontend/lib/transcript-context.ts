@@ -9,6 +9,7 @@ import {
   type FlowRunStep,
 } from "./api";
 import type { SavedCorrections } from "./follow-run";
+import { inputFilesRemoved } from "./run-files";
 import {
   carriesTranscript,
   speakerReviewsFromTranscription,
@@ -216,6 +217,7 @@ export async function loadTranscriptContext({
   let speakerReviews: FileSpeakerReview[] = [];
   let correctionProblem: string | null = null;
   let fileIds: string[] = [];
+  let audioRemoved = false;
   let stepId: string | null = null;
   let corrections: CorrectionSet = EMPTY_CORRECTIONS;
   let speakerNames: Record<string, string> = {};
@@ -252,6 +254,7 @@ export async function loadTranscriptContext({
         (id): id is string => typeof id === "string",
       );
     }
+    audioRemoved = step ? inputFilesRemoved([step]) : false;
     stepId = step?.step_id ?? null;
     speakerNames = speakerNamesFromSteps(steps);
     if (segments && stepId) {
@@ -295,7 +298,9 @@ export async function loadTranscriptContext({
     fromMetadata ||
     (displaySegments.every((segment) => segment.fileIndex < Math.max(1, fileIds.length)) &&
       (fileIds.length <= 1 || /^## Del \d+/m.test(fallbackText ?? stepText?.text ?? "")));
-  if (!seekable) fileIds = [];
+  // The transcript still names audio Eneo has removed. Nothing is played then, not even the parts that are left: the
+  // recording is one timeline over all of them.
+  if (!seekable || audioRemoved) fileIds = [];
   if (!correctionProblem && corrections.schemaVersion !== 3 && (speakerReviews.length > 0 || displaySegments.some(needsSpeakerReview))) {
     correctionProblem = "Talargranskningen visas skrivskyddat. Transkriberingens originalunderlag saknas för sparande och godkännande.";
   }

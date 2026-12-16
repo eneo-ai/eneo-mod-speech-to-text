@@ -288,7 +288,8 @@ export interface RunContractStepInput {
   description?: string;
   required?: boolean;
   input_format?: string;
-  max_files?: number;
+  /** The most files the step takes in one run; null or left out, the step has no limit of its own. */
+  max_files?: number | null;
   max_file_size_bytes?: number;
   /** The longest audio Eneo takes per file, for an audio input; null otherwise. */
   max_duration_seconds?: number | null;
@@ -378,6 +379,8 @@ export interface RunContract {
   published_flow_version: number;
   form_fields?: FormField[];
   steps_requiring_input?: RunContractStepInput[];
+  /** The most files one run takes across all its steps; null when a step has no limit of its own (the steps' limits hold). */
+  aggregate_max_files?: number | null;
   steps_requiring_review?: FlowReviewStepContract[];
   runtime_upload_policy?: FlowRuntimeUploadPolicy | null;
   /** Null när flödet inte transkriberar ljud. */
@@ -484,6 +487,8 @@ export interface FlowRunStep {
   finished_at?: string;
   /** Sant när körningen skickade stegets filer som delar av samma inspelning. */
   runtime_input_single_recording?: boolean;
+  /** When Eneo first removed a file the step was given (the flow's own time for uploads); `runtime_input_file_ids` has what is left. */
+  runtime_input_files_removed_at?: string | null;
   /** The run sent the step's audio as streamed while it was recorded (`streamed`). */
   runtime_input_streamed?: boolean;
   /** The live transcript the run named for the step (`live_transcript_id`), whether or not it could be used. */

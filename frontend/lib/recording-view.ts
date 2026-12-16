@@ -306,6 +306,16 @@ export function detailsSummary(fields: FormField[], details: Record<string, unkn
   return `${labels[0]}: ${fields[0].type === "list" ? "inga tillagda" : "inget ifyllt"}`;
 }
 
+/** "Underlag: 2 filer · ASI: inga filer": the upload fields in the fold's one line, before the details. A lone file is named. */
+export function uploadsSummary(fields: readonly { stepId: string; label: string }[], files: Record<string, readonly { filename: string }[]>): string {
+  return fields
+    .map(({ stepId, label }) => {
+      const held = files[stepId] ?? [];
+      return `${label}: ${held.length === 0 ? "inga filer" : held.length === 1 ? held[0].filename : `${held.length} filer`}`;
+    })
+    .join(" · ");
+}
+
 /** The reader is at the end of the draft (a line's height short still counts): new text may scroll it. */
 export function atBottom({
   scrollTop,

@@ -1,4 +1,4 @@
-import { FileAudio, FileText, Upload } from "lucide-react";
+import { FileAudio, Upload } from "lucide-react";
 import { useId, useState, type DragEvent, type Ref } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
@@ -12,21 +12,20 @@ import { formatBytes, formatDuration } from "@/lib/format";
 import styles from "@/components/flow/UploadPanel.module.css";
 
 /**
- * Ladda upp: the file chooser, what the flow takes, a zone to click or drop a
+ * Ladda upp, for the flow's audio step: the file chooser, what the step takes, a zone to click or drop a
  * file on, and the chosen file with its size and length. The page's primary
- * action opens the same chooser through `inputRef`; "Byt fil" picks again.
+ * action opens the same chooser through `inputRef`; "Byt fil" picks again. A step that takes other files is an upload
+ * field of the form (UploadFields).
  */
 export function UploadPanel({
   step,
   file,
-  audio,
   optional = false,
   inputRef,
   onChoose,
 }: {
   step: RunContractStepInput | null;
   file: ChosenFile | null;
-  audio: boolean;
   /** The flow runs without a file: the primary action sends, so choosing gets its own keyboard stop. */
   optional?: boolean;
   inputRef: Ref<HTMLInputElement>;
@@ -66,7 +65,7 @@ export function UploadPanel({
       ref={inputRef}
       id={inputId}
       type="file"
-      accept={fileAccept(step?.accepted_mimetypes) ?? (audio ? "audio/*" : undefined)}
+      accept={fileAccept(step?.accepted_mimetypes) ?? "audio/*"}
       hidden
       tabIndex={-1}
       aria-hidden
@@ -78,7 +77,6 @@ export function UploadPanel({
     />
   );
   const openChooser = () => document.getElementById(inputId)?.click();
-  const FileGlyph = audio ? FileAudio : FileText;
   // In the same place whichever view shows, so the choice is said once.
   const chosenStatus = (
     <VisuallyHidden as="p" role="status">
@@ -93,7 +91,7 @@ export function UploadPanel({
         {chosenStatus}
         <Card {...dropTarget} padding={4} variant={dragging ? "blue" : "default"} className={styles.file}>
           <HStack gap={3} align="center">
-            <Icon icon={FileGlyph} size="lg" color="accent" />
+            <Icon icon={FileAudio} size="lg" color="accent" />
             <StackItem size="fill">
               <VStack gap={0.5}>
                 <Text weight="medium">{file.filename}</Text>
@@ -121,7 +119,7 @@ export function UploadPanel({
           <Icon icon={Upload} size="lg" color="accent" />
           {/* Only where a file can be dragged: a mouse on a screen wide enough for the page beside it. */}
           <Text weight="medium" className={styles.fineOnly}>
-            {audio ? "Dra en ljudfil hit eller klicka för att välja en." : "Dra en fil hit eller klicka för att välja en."}
+            Dra en ljudfil hit eller klicka för att välja en.
           </Text>
           {takes && <Text type="supporting">Flödet tar emot {takes}.</Text>}
         </VStack>
@@ -129,9 +127,9 @@ export function UploadPanel({
       {optional && (
         <HStack justify="between" align="center" wrap="wrap" gap={3}>
           <Text as="p" color="secondary">
-            {audio ? "Ljudfilen" : "Filen"} är valfri.
+            Ljudfilen är valfri.
           </Text>
-          <Button label={audio ? "Välj ljudfil" : "Välj fil"} variant="secondary" onClick={openChooser} />
+          <Button label="Välj ljudfil" variant="secondary" onClick={openChooser} />
         </HStack>
       )}
     </>

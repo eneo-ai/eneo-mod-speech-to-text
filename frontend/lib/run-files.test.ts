@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { FlowRunStep, ResultFile } from "./api";
-import { fileText, resultFileViews, runFileName, transcriptFileName } from "./run-files";
+import { fileText, resultFileViews, runFileName, runInputFiles, runRecordingFiles, transcriptFileName } from "./run-files";
 
 const pdf: ResultFile = {
   file_id: "f1",
@@ -95,4 +95,35 @@ test("a flow that writes a summary and renders it verbatim previews the summary,
   ];
   const [file] = resultFileViews([{ ...pdf, name: "Talaridentifiering med namn 2026-09-25.pdf", step_id: "s4", source: "declared_artifact" }]);
   assert.equal(fileText(file, steps), summary);
+});
+
+test("a run's given files are read per step, in the flow's order, whichever step took them", () => {
+  const steps = [
+    { id: "r3", step_id: "summary", step_order: 3, status: "completed" },
+    { id: "r2", step_id: "audio", step_order: 2, status: "completed", runtime_input_file_ids: ["part-1", "part-2"] },
+    { id: "r1", step_id: "bilagor", step_order: 1, status: "completed", runtime_input_file_ids: ["doc-1", 7, null] },
+    { id: "r4", step_id: "tom", step_order: 4, status: "completed", runtime_input_file_ids: [] },
+  ] as unknown as FlowRunStep[];
+  assert.deepEqual(
+    runInputFiles(steps).map(({ step, fileIds }) => [step.step_id, fileIds]),
+    [
+      ["bilagor", ["doc-1"]],
+      ["audio", ["part-1", "part-2"]],
+    ],
+  );
+  assert.deepEqual(runInputFiles([steps[0]]), [], "a run given no files");
+});
+
+test("a run's recording is the files of the step that transcribes, not of a document step before it", () => {
+  const steps = [
+    { id: "r1", step_id: "bilagor", step_order: 1, status: "completed", runtime_input_file_ids: ["doc-1"] },
+    { id: "r2", step_id: "audio", step_order: 2, status: "completed", runtime_input_file_ids: ["part-1", "part-2"] },
+  ] as unknown as FlowRunStep[];
+  const graph = [
+    { order: 1, transcribes: false },
+    { order: 2, transcribes: true },
+  ];
+  assert.deepEqual(runRecordingFiles(steps, graph), ["part-1", "part-2"]);
+  assert.deepEqual(runRecordingFiles([steps[0]], graph), [], "a run given documents alone has no recording to save");
+  assert.deepEqual(runRecordingFiles(steps, [{ order: 1, transcribes: false }, { order: 2, transcribes: false }]), [], "no step transcribes: a document is not offered as one");
 });

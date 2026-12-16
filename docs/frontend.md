@@ -67,6 +67,9 @@ Varje fråga har en fil som äger svaret, och det står överst i filen. Lägg n
 | Organisationens märke | läses ur sidan före första renderingen (`lib/read-branding.ts`); accenten kommer som en stilmall ([Byt organisation](branding.md)) |
 | Vilket bygge som körs | läses ur backenden (`buildIdentity()` i `lib/api.ts`) när Version i flödeslistan först öppnas; hur det visas och kopieras: `lib/build-identity.ts` |
 | Flödessidans inmatning (läge, uppgifter, talarval, fas) | `lib/flow-session.ts`, bunden till React av `components/flow/useFlowSession.ts`; fasen läses ur inspelaren, kopieras aldrig |
+| Vilket steg som är ljudsteget och vilka steg som är uppladdningsfält | `selectRuntimeInputStep` och `uploadFieldSteps` i `lib/upload.ts` |
+| Uppladdningsfältens valda filer, per steg, och vad ett fält svarade på det senaste valet | `lib/flow-session.ts` (`stepFiles`, `stepProblems`, `missingFiles`); fälten ritas av `components/flow/UploadFields.tsx` först i formuläret (`components/flow/DetailsForm.tsx`) |
+| Vilka filer som redan är uppladdade i en sändning som görs om | `uploadedFiles` i `routes/FlowPage.tsx` (per fil och steg, bara i fliken) |
 | Inspelningen (fångst) | `lib/recording-session.ts`, ägd av `FlowSession` ([Inspelaren](recording.md)) |
 | Inspelningar på enheten | `lib/recording-store.ts` (IndexedDB) |
 | Det man skrivit men inte skickat, och vilken sändning som ännu inte är bekräftad | `lib/drafts.ts` (`sessionStorage`, per person) |
