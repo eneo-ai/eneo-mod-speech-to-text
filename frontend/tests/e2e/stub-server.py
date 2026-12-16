@@ -39,6 +39,8 @@ Runs the page can open with ?run=<id> (runs.<name>):
   done          finished, a report, two files and a transcript with audio
   plain         finished, text only, no transcript
   failed        failed in step 2, retryable
+  fieldUnreadable  failed in step 1 of flow7, which reads each of the three files of Bilagor on its own: no readable text
+  fieldStopped     the same step, stopped by its time limit with two of the three files read; retryable
   running       never ends, for the progress view
   review        paused for "who is who" (flow2)
   reviewText    paused for a text step's output to be checked
@@ -233,7 +235,8 @@ FLOWS = {f["published"]["id"]: f for f in [
     # A document step before the audio step, which it requires files for: the audio step is still the one that is recorded.
     flow(F7, "Möte med bilagor till protokoll", "Skriver ett protokoll ur mötets ljud och dess bilagor.", 1,
          ("space-1", "Kommunledningskontoret"), [PARTICIPANTS], listed=False,
-         steps_requiring_input=[document_step("bilagor", 1, "Bilagor", "Dagordning och handlingar till mötet.", True, 5),
+         # Its step reads each file on its own, so it takes few: the field says so, and what a pick past it left out.
+         steps_requiring_input=[document_step("bilagor", 1, "Bilagor", "Dagordning och handlingar till mötet.", True, 3),
                                 dict(AUDIO_STEP, step_order=2)],
          aggregate_max_files=15,
          final_output={"output_type": "docx", "delivery": "artifact"}),
@@ -353,6 +356,12 @@ GRAPH = {
 # flow2 stops for the person after transcribing: its second step is the speaker review.
 GRAPH_WITH_REVIEW = {**GRAPH, "nodes": [GRAPH["nodes"][0], dict(GRAPH["nodes"][1], id=REVIEW_STEP_ID, label="Talare",
                                                                output_type="json")]}
+# flow7's own steps, as a run of it shows them: the documents are read, each file on its own, before the audio.
+GRAPH_WITH_FIELD = {**GRAPH, "nodes": [
+    {"id": IDS["steps"]["bilagor"], "label": "Läs bilagorna", "type": "llm", "step_order": 1, "input_source": "flow_input",
+     "input_type": "document", "output_type": "json", "output_mode": None},
+    dict(GRAPH["nodes"][0], step_order=2),
+    dict(GRAPH["nodes"][1], step_order=3, label="Skriv protokollet", output_type="docx")]}
 FILES = [
     {"file_id": FILE["pdf"], "name": "Protokoll kommunstyrelsen 2026-09-24.pdf", "mimetype": "application/pdf", "size": len(PDF),
      "step_id": REPORT_STEP_ID},
@@ -390,6 +399,21 @@ def only_pdf(text):
             "step_status": ["completed", "completed"]}
 
 
+def field_failed(code, message, retryable, details=None):
+    """A run of flow7 that failed at its first step, the one that reads the files of Bilagor. Eneo lists every step of a
+    run with the files it was started with, and closes the steps that never started along with the run."""
+    never = {"status": "cancelled", "started_at": None, "finished_at": None, "input_payload_json": None, "output_payload_json": None}
+    error = {"code": code, "retryable": retryable, "step_id": IDS["steps"]["bilagor"], "step_order": 1, "message": message}
+    return {"status": "failed", "graph": GRAPH_WITH_FIELD, "step_status": ["failed", "cancelled", "cancelled"],
+            "error": dict(error, details=details) if details else error,
+            "steps": [{"id": RESULT["bilagor"], "step_id": IDS["steps"]["bilagor"], "step_order": 1, "status": "failed",
+                       "started_at": "2026-09-24T09:00:00Z", "finished_at": "2026-09-24T09:15:00Z",
+                       "runtime_input_file_ids": [FILE["docA"], FILE["docB"], FILE["docC"]],
+                       "input_payload_json": {}, "output_payload_json": None},
+                      dict(never, id=RESULT["transcribe"], step_id=AUDIO_STEP_ID, step_order=2, runtime_input_file_ids=[FILE["audioA"]]),
+                      dict(never, id=RESULT["report"], step_id=REPORT_STEP_ID, step_order=3, runtime_input_file_ids=[])]}
+
+
 RUNS = {
     RUN["done"]: DONE,
     RUN["fileText"]: dict(DONE, result={"kind": "file_backed_text", "preview": REPORT, "file": TEXT_FILE}, result_files=[TEXT_FILE]),
@@ -400,6 +424,10 @@ RUNS = {
     RUN["failed"]: {"status": "failed", "steps": [TRANSCRIBE_STEP], "step_status": ["completed", "failed"],
                    "error": {"code": "flow_step_failed", "retryable": True, "step_id": REPORT_STEP_ID, "step_order": 2,
                              "message": "Step 2 failed: the model provider returned 503 Service Unavailable."}},
+    RUN["fieldUnreadable"]: field_failed("typed_io_empty_extraction", "Step 1: no text could be extracted from the input.", False),
+    # Eneo says how far a step that works through its files in turn got, once the run has failed.
+    RUN["fieldStopped"]: field_failed("flow_step_timeout", "Step 1 timed out after 900 seconds.", True,
+                                      {"completed_items": 2, "total_items": 3}),
     RUN["running"]: {"status": "running", "steps": [], "step_status": ["completed", "running"]},
     # Still transcribing, with the speaker review ahead (flow2).
     RUN["beforeReview"]: {"status": "running", "steps": [], "step_status": ["running", None]},
@@ -1088,6 +1116,8 @@ class Handler(BaseHTTPRequestHandler):
             run = run_state(parse_qs(url.query).get("run_id", [""])[0])
             if run is None:
                 return self.send(200, graph)
+            # A fixture run of a flow with steps of its own carries their graph.
+            graph = run.get("graph", graph)
             # Each step's status in the run, and why an audio step's live text is not used, once it decided.
             reasons = {step["step_id"]: step.get("live_fallback_reason") for step in run["steps"]}
             return self.send(200, {**graph, "nodes": [dict(n, run_status=s, live_fallback_reason=reasons.get(n["id"]))

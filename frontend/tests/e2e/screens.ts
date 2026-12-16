@@ -933,6 +933,20 @@ export const STATES: State[] = [
     },
   },
   {
+    // A field whose step takes three files, given four: three are kept, and the field says how many were left out.
+    name: "setup-upload-field-full",
+    go: async (page) => {
+      await setup(page, ids.flows.flow7);
+      await page
+        .locator(`input[data-upload-field="${ids.steps.bilagor}"]`)
+        .setInputFiles(
+          ["kallelse.pdf", "dagordning.pdf", "budget-2027.pdf", "tjansteskrivelse.pdf"].map((name) => ({ name, mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n%%EOF\n") })),
+        );
+      await expect(page.getByRole("button", { name: "Ta bort budget-2027.pdf" })).toBeVisible();
+      await expect(page.getByRole("main").getByText("Fältet tar högst 3 filer. En fil lades inte till.")).toBeVisible();
+    },
+  },
+  {
     name: "setup-own-count-invalid",
     go: async (page) => {
       await setup(page, ids.flows.flow3);
@@ -1449,6 +1463,26 @@ export const STATES: State[] = [
       });
       await run(page, ids.runs.failed);
       await heading(page, "Körningen avbröts");
+    },
+  },
+  {
+    // A run that failed where an upload field's files are read (flow7), with no readable text in them: the field is named,
+    // and the way on is back to the form for new files.
+    name: "failure-field-unreadable",
+    go: async (page) => {
+      await run(page, ids.runs.fieldUnreadable, ids.flows.flow7);
+      await heading(page, "Dokumentet kunde inte skapas");
+      await expect(page.getByRole("main").getByText("i fältet Bilagor", { exact: false })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Välj nya filer" })).toBeVisible();
+    },
+  },
+  {
+    // The same step stopped by its time limit: how many of the field's files it had read, as Eneo counts them.
+    name: "failure-field-stopped",
+    go: async (page) => {
+      await run(page, ids.runs.fieldStopped, ids.flows.flow7);
+      await heading(page, "Dokumentet kunde inte skapas");
+      await expect(page.getByRole("main").getByText("Steget hann läsa 2 av 3 filer", { exact: false })).toBeVisible();
     },
   },
   {
